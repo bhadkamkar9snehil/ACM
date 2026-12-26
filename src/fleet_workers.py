@@ -142,7 +142,7 @@ def monitor_fingerprint(store, ledger, asset_key: str, scorer_cls) -> str:
         tuple(sorted({e.start for e in ledger.episodes
                       if e.asset_key == asset_key and e.state == "change-not-fault"})),
         scorer_cls.__name__,
-        "dwell-v1",
+        "dwell-v1-modes-v1",
         _ver,
     )
     # hashlib, NEVER hash(): builtin hash is salted per process, so a

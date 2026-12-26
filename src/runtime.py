@@ -21,6 +21,7 @@ from episodes import EpisodicMonitor
 from hardware import Governor, probe, record_asset_cost, record_stage_cost
 from memory.ledger import EpisodeLedger
 from monitor import AssetMonitor
+from scoring.modes import ModeMap
 from store.raw import TIMESTAMP_COL, RawStore
 
 REBUILD_EVERY_TICKS = 7 * 24  # weekly at hourly ticks (D3); staggered below
@@ -52,6 +53,7 @@ class Runtime:
     live_sources: dict[str, object] = field(default_factory=dict)
     _last_seen: dict[str, object] = field(default_factory=dict)
     _tick_counts: dict[str, int] = field(default_factory=dict)
+    _previews: dict[str, ModeMap] = field(default_factory=dict)
     # asset_key -> current background activity ("bootstrapping"): an asset
     # being worked on must be visible in the fleet view, not silently absent
     busy: dict[str, str] = field(default_factory=dict)
@@ -226,6 +228,7 @@ class Runtime:
         return monitor
 
     def onboard(self, asset_key: str) -> bool:
+        self._previews.pop(asset_key, None)
         scorer_cls = self._select_scorer_cls()
         cached = self._load_monitor_cache(asset_key, scorer_cls)
         if cached is not None:
@@ -475,6 +478,7 @@ class Runtime:
         deliberate exception to the immortal-store rule (R1), taken only
         because an operator explicitly asked to purge."""
         self.monitors.pop(asset_key, None)
+        self._previews.pop(asset_key, None)
         self._last_seen.pop(asset_key, None)
         self._tick_counts.pop(asset_key, None)
         self.busy.pop(asset_key, None)
@@ -1110,7 +1114,10 @@ class Runtime:
             src.drain(self.store)  # live buffer -> immortal store, then read
         since = self._last_seen.get(asset_key)
         frame = self.store.read(asset_key, start=since)
+        previous = None
         if since is not None and not frame.is_empty():
+            if frame[TIMESTAMP_COL][0] == since:
+                previous = frame.head(1)
             frame = frame.filter(pl.col(TIMESTAMP_COL) > since)
         verdict = None
         if not frame.is_empty():
@@ -1124,6 +1131,28 @@ class Runtime:
             count = len(em._episode_scores)
             try:
                 verdict = em.process(frame)
+                if mon.bank is None and since is not None:
+                    # A preview can describe changes but cannot arm a bank.
+                    # Only use history strictly before the current batch.
+                    from memory.ledger import FAULT_STATES
+
+                    preview = self._previews.get(asset_key)
+                    if preview is None or self.store.row_count(asset_key) - frame.height >= 2 * preview.rows:
+                        history = self.store.read(asset_key, end=frame[TIMESTAMP_COL].min())
+                        history = self.ledger.mask(asset_key, history, states=FAULT_STATES)
+                        preview = ModeMap(history)
+                        self._previews[asset_key] = preview
+                    trail = preview.describe(frame, previous)
+                    if trail:
+                        verdict = replace(verdict, evidence_trail={
+                            **verdict.evidence_trail, "provisional": trail})
+                elif mon.bank is not None:
+                    self._previews.pop(asset_key, None)
+                    if mon.modes is not None and previous is not None:
+                        trail = mon.modes.describe(frame, previous)
+                        if trail:
+                            verdict = replace(verdict, evidence_trail={
+                                **verdict.evidence_trail, "operating_context": trail})
             except Exception:
                 mon.load_runtime_state(before)
                 mon.last_ts, mon.scored_rows, em.open_episode_start = checkpoint

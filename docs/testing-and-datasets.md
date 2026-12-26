@@ -566,3 +566,135 @@ over sensors at the end of each run, then the median across runs.
 The weight increased from 0.0224 to 0.0230 on development assets
 and from 0.0465 to 0.0556 on judging assets. More weight did not
 translate into earlier detection. Issue #146 remains open.
+
+## Cold-start and transition review (#143, #146)
+
+Keep alarm calibration separate from early observations. Accelerating
+the first calibration produced many more alarm hours on healthy assets.
+The shipped change adds provisional information without changing any
+alarm threshold, training schedule or alpha allocation.
+
+### Runtime behavior
+
+After the first batch, a monitor without a bank can report
+`evidence_trail.provisional`. It fits the ledger-masked prefix before
+the new batch and refreshes when observed history doubles. The first
+batch has no independent predecessor. A restart rebuilds this preview
+from the store. It does not resume a frozen preview at its former age.
+
+Calibrated monitors use `evidence_trail.operating_context` with a
+reference fixed at calibration. Both paths report reference rows.
+A larger step means the first absolute channel change in the batch
+above that channel's largest reference step. The row is zero-based.
+The runtime includes the previous reading across batch boundaries.
+Missing pairs and gaps beyond the availability gap limit cannot
+produce a step. The comparison uses raw changes, not rates. It is
+sensitive to cadence and outliers. Constant or incomplete training
+channels do not participate.
+
+The map uses two-level signals or numerical levels separated by gaps
+larger than two Gaussian noise envelopes. Estimate noise from the
+median absolute deviation of first differences. Each level must
+have at least two visits. The last row gives a tuple of level indices.
+`seen` reports whether that tuple occurred before. It does not test
+whether a value is beyond the training range. Level indices can
+change after a refit. Neither a new combination nor a large step is
+a fault verdict. A correlated group of tags can describe one control.
+
+### Replays
+
+Run `uv run python -m evidence.mode_replay ../metro.zip`. The synthetic
+tests use both seeds. Count exact transition rows over the same five
+days after day three. The compressor input excludes the unloader.
+Batch labels come from the simulator commands. The primary heater
+is excluded but other command signals remain available.
+
+| Training history | Compressor matches / 123 | Batch matches / 72 |
+| --- | ---: | ---: |
+| Six hours | 123 | 0 |
+| One day | 123 | 54 |
+| Three days | 123 | 72 |
+
+There were no extra transitions in these synthetic cases. The six-hour
+batch model abstained. On MetroPT-3, exclude all February two-level
+channels and compare with COMP as a proxy for load transitions.
+Only H1 qualified. Its five levels matched 15,775 transitions, missed
+4,505 and added 11,013. COMP is a switch, not full regime truth.
+This result does not support automatic reclassification.
+
+For each asset type, seed and onset age, compare the first 60 minutes
+with a healthy twin. Fit exactly the pre-event prefix and check the
+first change in the batch using that prefix's last reading.
+
+| Scenario | Step recorded / 40 | First row / 40 |
+| --- | ---: | ---: |
+| Healthy | 6 | 0 |
+| Abrupt machine wear | 32 | 29 |
+| Gradual machine wear | 6 | 0 |
+| Sensor offset | 22 | 21 |
+| Sensor drift | 6 | 0 |
+| New operating level | 17 | 9 |
+
+Two abrupt wear records and one sensor offset record occurred at
+the same row as on the healthy twin. All ramp and drift records
+matched their controls. These are change observations, not alarm
+recall. Production can see a different prefix and batch boundary.
+A separate SKAB replay with the normal recording as reference found
+such steps within 14 of 34 events and 19 outside. Count only the
+first record in each 60-row batch. No labels enter the map.
+
+### Rejected changes
+
+Replay seven days in hourly batches of 60 rows through Runtime with
+the conditional ridge scorer. Use both standard seeds for each bench
+asset and two independent five-channel Gaussian controls. Onboard
+after the first batch. Retain normal staggering and scheduled checks.
+The preview supplied reference information at hour two on all 12.
+The original and final services first scored a calibrated batch in
+hours 29 to 159 on ten streams. Both batch streams stayed unarmed.
+The aggregate counts matched across builds.
+
+| Version | Calibrated hours | Alarm or escalation hours | Change hours |
+| --- | ---: | ---: | ---: |
+| Original and final, each | 762 | 247 | 97 |
+| Retry on history doubling | 1,734 | 1,070 | 304 |
+
+All streams were healthy. These hours include latched alarms and
+cannot estimate independent false alarm arrivals. The rejected path
+first scored both independent controls at hour three, versus hours
+99 and 29. A mixed-version worker test failed during that experiment
+when its workers used a different monitor cache key. Verify the
+stable revision separately.
+
+A second rejected experiment scored differences of adjacent means
+over dyadic widths. It used inverse covariance to condition on peers
+and a Gaussian tail allowance split across widths, channels and rows.
+It registered changes on 34 of 40 healthy synthetic controls, with
+945 starts. On SKAB it hit 18 events with 107 outside starts and
+41 starts in a separate normal half-split. MetroPT-3 had two matching
+windows and 6,832 outside starts. This is not a valid deployment rule.
+
+The online research monitor has a separate speed limit. With a full
+512-entry reference it uses 64 neighbours. Even a record residual
+has rank at least 1/65. For ten channels at one-minute cadence the
+level-zero threshold is 85,731,480. Starting at zero, iterating
+R = (R + 1) * bet(1/65)^weight takes 15 rows at weight one,
+251 at 0.05 and 1,125 at 0.01. These are idealized constant-weight
+examples for one scale. They exclude classification, other scales,
+warm-up and downtime. The runtime uses a separate alarm bank.
+
+### Healthy alarm attribution
+
+For the ten streams that armed, fit AssetMonitor on the prefix before
+the first calibrated batch and process the rest through EpisodicMonitor.
+This independent replay reproduced the 247 alarm or escalation hours.
+Six streams entered alarm, escalation or change. In each case the
+main magnitude bank was alarmed at the first such verdict. Four
+entered by the second scored batch. Domain priority can hide concurrent
+triggers. The first affected hour and the total time in alarm answer
+different questions because the bank latches.
+
+With the same cut points, ContextScorer reduced the number of affected
+streams to five but raised alarm or escalation time to 257 hours.
+It is still an experimental option. A good fit to the first operating
+state does not show coverage of later states.

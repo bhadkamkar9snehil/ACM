@@ -12,6 +12,7 @@ from datetime import datetime
 from dataclasses import dataclass, replace
 
 from scoring.dwell import Dwell
+from scoring.modes import ModeMap
 
 import polars as pl
 
@@ -82,6 +83,7 @@ class AssetMonitor:
     last_ts: str = ""
     insufficient_reason: str = ""
     dwell: Dwell | None = None
+    modes: ModeMap | None = None
 
     def calibrate(self, calib_frame: pl.DataFrame, seed: int = 0) -> bool:
         """Calibrate from a cold-start frame; thin data returns False."""
@@ -108,6 +110,7 @@ class AssetMonitor:
             self.insufficient_reason = str(exc)
             return False
         self.dwell = Dwell(calib_frame)
+        self.modes = ModeMap(calib_frame)
         self.calib_rows = n
         self.insufficient_reason = ""
         self.model_epoch = MODEL_EPOCH_FMT.format(
@@ -175,6 +178,7 @@ class AssetMonitor:
             self.insufficient_reason = str(exc)
             return False
         self.dwell = Dwell(sample)
+        self.modes = ModeMap(sample)
         self.calib_rows = base.rows_total
         self.insufficient_reason = ""
         self.model_epoch = (
@@ -285,6 +289,11 @@ class AssetMonitor:
 
     def process(self, frame: pl.DataFrame) -> V.Verdict:
         verdict = self._process(frame)
+        if self.modes is not None and self.bank is not None:
+            info = self.modes.describe(frame)
+            if info:
+                verdict = replace(verdict, evidence_trail={**verdict.evidence_trail,
+                                                           "operating_context": info})
         if self.dwell is None or self.bank is None:
             return verdict
         records = self.dwell.update(frame)
