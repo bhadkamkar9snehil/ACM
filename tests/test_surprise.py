@@ -142,3 +142,21 @@ def test_fit_survives_null_rows():
     scores = scorer.score(frame.tail(1600))
     assert np.isfinite(scores).all(), "scores must stay finite"
     assert float(scores.std()) > 0, "scorer must be alive, not degenerate"
+
+
+def test_joint_fit_matches_separate_ridge_solves_and_releases_history():
+    from scoring.surprise import RIDGE_LAMBDA, _distances
+
+    frame = correlated_frame(1200)
+    model = ConditionalSurpriseScorer().fit(frame)
+    x = model._standardize(model._aligned_matrix(frame))
+    assert model._fit_sample.base is None
+    assert not model.betas.diagonal().any()
+    for j in range(x.shape[1]):
+        keep = np.arange(x.shape[1]) != j
+        other = x[:, keep]
+        gram = other.T @ other + RIDGE_LAMBDA * len(x) * np.eye(other.shape[1])
+        expected = np.linalg.solve(gram, other.T @ x[:, j])
+        np.testing.assert_allclose(model.betas[j, keep], expected, atol=1e-10)
+    actual = _distances(x[:12], x[12:30])
+    np.testing.assert_allclose(actual, np.linalg.norm(x[:12, None] - x[None, 12:30], axis=2))

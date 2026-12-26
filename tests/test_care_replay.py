@@ -108,3 +108,15 @@ def test_replay_event_selection(tmp_path):
     summary = replay_farm(farm, out, events=["2"], chunk_rows=500)
     assert summary["events"] == 1
     assert summary["records"][0]["event_id"] == 2
+
+
+def test_alarm_must_open_within_event():
+    from evidence.care_replay import _alarm_onset
+
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    end = start + timedelta(hours=2)
+    def tick(hour, state):
+        return {"state": state, "at": (start + timedelta(hours=hour)).isoformat()}
+    ticks = [tick(-1, "alarm"), tick(0, "escalating"), tick(1, "healthy")]
+    assert _alarm_onset(ticks + [tick(3, "alarm")], start, end) is None
+    assert _alarm_onset(ticks + [tick(2, "alarm")], start, end) == tick(2, "alarm")

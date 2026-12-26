@@ -138,6 +138,17 @@ def _scorer_cls(name: str) -> type | None:
     raise ValueError(f"unknown scorer {name!r}")
 
 
+def _alarm_onset(ticks, start, end):
+    """A pre-existing latched alarm cannot detect a second event."""
+    active = False
+    for tick in ticks:
+        alarming = tick["state"] in ALARMING
+        if alarming and not active and start <= _parse_utc(tick["at"]) <= end:
+            return tick
+        active = alarming
+    return None
+
+
 def replay_event(
     farm_dir: Path,
     event: dict,
@@ -182,19 +193,8 @@ def replay_event(
     first_alarm = next(
         (t for t in ticks if t["state"] in ALARMING), None
     )
-    # detection = ANY alarming tick at/after event_start - NOT "the
-    # first alarming tick is". Found on the #91 world-model run: an
-    # early pre-event alarm was absorbed as change-not-fault, surprise
-    # resumed and re-alarmed INSIDE the event window, and the old rule
-    # scored the event a miss without ever looking past the first alarm.
-    first_in_window = next(
-        (
-            t
-            for t in ticks
-            if t["state"] in ALARMING and _parse_utc(t["at"]) >= event_start
-        ),
-        None,
-    )
+    event_end = _parse_utc(event["event_end"])
+    first_in_window = _alarm_onset(ticks, event_start, event_end)
     detected = first_in_window is not None
     lag_h = (
         (_parse_utc(first_in_window["at"]) - event_start).total_seconds()
@@ -231,7 +231,9 @@ def replay_event(
         "change_not_fault_ticks": states.count(V.STATE_CHANGE),
         "tick_trace": ticks,
     }
-    if label == "anomaly":
+    if record["insufficient"]:
+        record["outcome"] = "insufficient"
+    elif label == "anomaly":
         record["outcome"] = "hit" if detected else "miss"
     else:
         record["outcome"] = (
@@ -286,6 +288,7 @@ def replay_farm(
         "scorer": scorer,
         "events": len(records),
         "skipped_no_csv": skipped,
+        "insufficient": sum(r["insufficient"] for r in records),
         "anomalies": len(anomalies),
         "hits": sum(r["outcome"] == "hit" for r in anomalies),
         "misses": sum(r["outcome"] == "miss" for r in anomalies),
@@ -303,7 +306,7 @@ def replay_farm(
     print(
         f"summary: {summary['hits']}/{summary['anomalies']} anomalies hit, "
         f"{summary['false_alarms']}/{summary['normals']} normals "
-        f"false-alarmed -> {out_dir / 'summary.json'}"
+        f"false-alarmed, {summary['insufficient']} insufficient -> {out_dir / 'summary.json'}"
     )
     return summary
 

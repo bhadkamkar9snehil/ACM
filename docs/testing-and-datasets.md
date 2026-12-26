@@ -101,7 +101,9 @@ A subset can be selected with `--events 40 68`. Scorer choices are `tier0`,
 
 Each event uses the real store -> onboard -> first-contact bootstrap -> chunked
 tick path. Labels are held outside ACM and are used only to classify the replay
-result as hit/miss or clean/false-alarm. Results are regression evidence, never
+result. A hit requires a new alarm from event start through event end.
+A latched earlier alarm must clear and reopen. An unarmed event counts
+as insufficient and stays in the denominator. Results are regression evidence, never
 parameter-tuning targets.
 
 ### Live CARE demo
@@ -164,11 +166,99 @@ faults and sensor isolation, which the pre-aggregated CARE data cannot.
   labelled raw data, which the harness does not have yet.
 - `bench/methods.py`: the plain baseline, the current build through
   its runtime, and the online monitor.
-- `bench/score.py`: an advisory inside an event window (plus one day)
-  counts for that event; any other fault advisory is false. A "new
-  operating state" notice on unlabelled data is counted separately.
-  A false advisory that happens to fall inside an event window is
-  scored as a detection, so low detection counts are not reliable.
+- `bench/score.py` measures false advisories per asset-year only on
+  dedicated healthy lives, deduplicated by case name. It reports stray
+  advisories on event cases separately. Those cases share healthy prefixes.
+  Unresolved residual changes are diagnostic records. They count as
+  neither fault detections nor new operating states. The adaptive learner
+  continues to update on them. A permanent freeze stalled three healthy
+  development assets at 180 learned rows out of 11,520.
+- Synthetic detection counts any fault advisory in the annotated window
+  plus one day of grace. Check reported kind, sensor attribution and
+  false advisories alongside the detection count.
+
+## Paired replay
+
+This experimental method runs offline. It compares two chronological
+halves of history. Each fit predicts a channel from the other channels
+and their squares. The opposite half supplies its reference range.
+Both fits must agree on the channel and direction of a sustained departure.
+The method also checks operating familiarity and discounts serially
+correlated hours. The discount is an estimate. It cannot establish that
+the hours are exchangeable.
+
+The method needs complete hours. A missing value resets training.
+It refreshes after history doubles and retains at most 1,024 hours.
+It reports at most one unclassified change per epoch. Later changes can
+therefore go unreported. It does not identify a physical cause or handle
+data faults. The service never uses this method for alarms or learning.
+
+### Replay results on 2026-12-26
+
+On the three development types at seed 0 and two judging types at seed
+1000, using 30-day controls and onsets at six hours, three days and
+14 days, paired found 4/30 machine changes and 6/30 sensor shifts.
+It raised zero fault advisories on the five healthy controls. Running Z
+found 3/30 and 3/30, with five false advisories on those controls and
+121 stray advisories in event cases. The revised online method on the
+development types found 1/18 machine faults, 0/18 sensor shifts, 27/27
+stuck, missing or frozen inputs and 0/9 spike cases. It also raised 12
+unresolved notices on healthy controls and identified 0/9 new levels.
+
+An initial paired version treated hours as independent. On seeds 2000
+through 2004 it flagged 138/200 machine changes, 91/200 sensor shifts
+and 13/100 legitimate changes. It raised 61 false advisories in 32.85
+synthetic asset-years at seeds 3000 through 3039. This exceeded the budget.
+The retained version estimates dependence from both reference halves.
+
+The table covers fresh seeds 4000 through 4004 on five synthetic types.
+Each age has 50 machine and 50 sensor cases. The 100 matched clean
+counterparts raised no alerts in the corresponding five-day windows.
+
+| Age at onset | Machine change flagged | Sensor shift flagged | Correct sensor named |
+|---|---:|---:|---:|
+| 6 hours | 0 | 0 | 0 |
+| 3 days | 0 | 3 | 2 |
+| 14 days | 19 | 10 | 10 |
+| 45 days | 37 | 26 | 22 |
+| Total | 56 | 39 | 34 |
+
+The retained version flagged 0/100 legitimate changes as faults. Five
+stray advisories occurred outside event windows. Separate controls at
+seeds 5000 through 5039 gave zero false advisories over 200 healthy
+60-day lives (32.85 asset-years). Neither version met the full detection
+gate. The runs use different seeds and do not isolate a causal effect.
+
+Run both splits separately with the same seed list. For the larger
+control experiment call `bench.cases.make_case` without an event for
+each type and seed and pass the result to `bench.score.replay`.
+
+```bash
+uv run python -m bench.run --methods paired --split dev --seeds 4000 4001 4002 4003 4004
+uv run python -m bench.run --methods paired --split judge --seeds 4000 4001 4002 4003 4004
+```
+
+The commands also include data-quality scenarios. The paired study above
+covers machine steps and ramps, sensor offsets and drifts, legitimate
+changes and controls only. These seeds are now historical evidence.
+
+## Windows pilot checks on 2026-12-26
+
+The CPU service served the UI and accepted HTTP ticks on loopback.
+A synthetic six-channel asset went from healthy to change-not-fault,
+then healthy and escalating. Vibration ranked first during the injected
+fault. Repeating each tick with no fresh input processed zero new rows.
+This is a short functional check. It does not establish long-run stability.
+
+The initial Farm A CPU replay used the staged calibration repair and the
+original scorer. The original summary counted 5/12 anomalies. Applying
+the stricter event rule to the stored tick trace removed event 42. The
+remaining hits were 0, 10, 40 and 45. Normal event 69 raised an alarm
+(1/10 normal events). The replay used 288-row ticks, which limits timing
+resolution. For event 68, fitting the same 60 percent training prefix
+took 2.31 seconds with separate solves and 0.47 seconds with a joint
+solve. Maximum absolute score difference on the prediction rows was
+below 8e-12. This timing is a single observation on one machine.
 
 ## Operational soak
 
@@ -186,3 +276,63 @@ a release check pass for the wrong reason.
 Use the soak as the release-level lifecycle check after the local suite and
 evidence lane. It validates unattended orchestration, durable state and state
 transitions; it is not a parameter-tuning tool.
+
+## Independent pump and rail replays
+
+Run the detectors with unchanged thresholds. Use a fresh checkout of
+[SKAB](https://github.com/waico/SKAB) at b2c0d46c2971dcbfe71e26087b6d231998bb91c2
+and the unmodified [MetroPT-3 ZIP](https://archive.ics.uci.edu/static/public/791/metropt+3+dataset.zip)
+from [UCI](https://archive.ics.uci.edu/dataset/791/metropt+3+dataset).
+The ZIP SHA-256 is
+`aab991a970e58210de853bb8078ce0e63abb4d9412fdc5c79792dae3d8e1721a`.
+
+```bash
+uv run python -m evidence.external --skab ../skab --metro ../metro.zip > external.jsonl
+```
+
+The CLI emits one JSON record per experiment. It runs the production
+scorer and episode logic directly, without scheduled service rebuilds.
+A null production result means calibration was refused. Count only new
+entries into alarm or escalating within a labelled interval. A continuous
+alarm cannot claim credit for later events. Online notices other than
+machine, sensor and data are diagnostic only. The machine field isolates
+machine advisories. Input times retain the source clock on a common UTC
+axis. Row intervals include the start and exclude the end.
+
+SKAB supplies a separate normal recording. Exclude anomaly and changepoint
+columns. Replay each experiment independently at the original sample rate
+in 60-row chunks. The production calibration refused the normal reference
+(residual correlation 0.52 at block size 62). The cold-start monitor
+flagged 0/34 events in 37,401 rows. It emitted 23 unresolved notices
+and one new-state notice. On a separate chronological half-split of the
+normal recording, production entered alarm three times on 4,703 held-out
+rows. The online monitor emitted two unresolved notices and no alarms.
+
+MetroPT-3 supplies 15 sensor channels. Exclude the row index and use the
+four operator reports only for scoring. Aggregate by observed minute,
+with no gap filling. Calibrate production on February 2020. Start the
+online monitor from scratch in March. The paired method sees February
+and resets on missing minutes. Production verdict resolution is 60
+observed minutes. An alarm outside a reported interval is unmatched.
+The maintenance log cannot establish that every other minute was healthy.
+
+The MetroPT-3 replay read 1,516,948 rows. February supplied 35,525
+observed minutes. The remaining 217,195 minutes covered all four leaks.
+The online monitor produced 184 sensor notices and one data notice.
+It produced no machine alerts. Twelve notices fell in reported windows
+and 173 fell outside. A separate intake trace at the first notice of each
+leak found the same three binary signals holding their values (COMP,
+DV_eletric and MPG). The trace matched these four timestamps but did
+not reproduce every notice outside those timestamps.
+
+The paired challenger raised no alerts. The production episode replay
+alternated between alarm and change-not-fault throughout. It entered alarm
+643 times, including 642 entries outside the reported windows. The only
+in-window entry was in June. These are state transitions in a direct
+episode replay without re-anchoring. They do not represent independent
+faults or an operating service's annual false alarm rate.
+
+Keep these runs as regression evidence. Do not adjust the alarm budget
+or parameters to match these examples. Future acceptance needs unseen
+assets and separate scoring of digital state duration, missing telemetry
+and physical degradation.

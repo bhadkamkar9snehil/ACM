@@ -139,6 +139,8 @@ def monitor_fingerprint(store, ledger, asset_key: str, scorer_cls) -> str:
         store.row_count(asset_key),
         str(span[1]) if span else "",
         windows,
+        tuple(sorted({e.start for e in ledger.episodes
+                      if e.asset_key == asset_key and e.state == "change-not-fault"})),
         scorer_cls.__name__,
         _ver,
     )

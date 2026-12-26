@@ -31,14 +31,15 @@ Pipeline for each chunk of rows:
    Evidence at a scale is discounted by how long disturbances of that
    residual last, measured across scales.
 5. Episodes. An alarm is classified by what explains it: missing or
-   frozen values (data), a state never visited or a life too short to
-   judge a run of that length (new state), one channel whose
+   frozen values (data), a novel operating state, a residual change
+   without enough comparable history (unresolved), one channel whose
    replacement by its expectation clears everything (sensor),
    otherwise the machine.
 6. Learning. Rows are learned at once. When a fault episode opens,
    every row from its onset is taken back out of the running sums,
    exactly. An episode that stops growing is accepted and learned; one
-   that keeps growing is not, within a limit set by the asset's age.
+   that keeps growing is not. Unresolved evidence is recorded
+   separately while the adaptive model continues learning.
 
 Not built: detection of isolated single-row spikes (a rank cannot
 certify a handful of them), timestamp checks, persistence across
@@ -58,6 +59,7 @@ import numpy as np
 
 from constants import ALPHA_PER_ASSET_YEAR
 
+UNRESOLVED = "unresolved"
 MACHINE, SENSOR, DATA, NEW_STATE = "machine", "sensor", "data", "new_state"
 
 STRUCTURAL = {
@@ -193,6 +195,7 @@ class OnlineMonitor:
         self.buf_valid = np.zeros((0, d), dtype=bool)
         self.spacing, self.gaps = 1.0, np.zeros(0)
         # episodes
+        self.unresolved_until = 0
         self.episode = None  # dict(kind, onset, last_alarm)
         self.masked: list[list[int]] = []  # [start, end) rows never learned
 
@@ -202,6 +205,12 @@ class OnlineMonitor:
         c, d = x.shape
         valid = np.isfinite(x)
         new_flag = np.zeros((2, d), dtype=bool)
+        # A complete chunk with no repeats cannot start or extend a run.
+        if (valid.all() and not self.run.any() and (x[0] != self.last_val).all()
+                and (x[1:] != x[:-1]).all()):
+            self.n_valid += c
+            self.last_val = x[-1].copy()
+            return valid, new_flag
         for i in range(c):
             ok = valid[i]
             same = ok & (x[i] == self.last_val)
@@ -340,14 +349,12 @@ class OnlineMonitor:
             prefix.append((per["hi"], n0, a1.copy(), a2.copy()))
 
     def _score_reference(self, mk: dict, per: dict, span) -> None:
-        if True:
-            for lv, r in enumerate(self.ref):
-                rows = self.ref_row[lv, : r.size]
-                sel = (rows >= per["lo"]) & (rows < per["hi"])
-                if sel.any():
-                    self.ref_score[lv, : r.size][sel] = self._score(
-                        r.view()[sel], mk, span)
-
+        for lv, r in enumerate(self.ref):
+            rows = self.ref_row[lv, : r.size]
+            sel = (rows >= per["lo"]) & (rows < per["hi"])
+            if sel.any():
+                self.ref_score[lv, : r.size][sel] = self._score(
+                    r.view()[sel], mk, span)
     def _coords(self, F: np.ndarray) -> np.ndarray:
         m = self.model
         return ((F - m["mean"]) / m["sd"] * m["live"]) @ m["W"]
@@ -521,7 +528,7 @@ class OnlineMonitor:
         # each neighbour against the average of the others
         loo = np.abs(loc - mu[:, None, :]) * (cnt / np.maximum(cnt - 1, 1))[:, None, :]
         with np.errstate(invalid="ignore"):
-            gt = (loo > np.abs(adj[:, None, :d])).sum(axis=1)
+            gt = (loo >= np.abs(adj[:, None, :d])).sum(axis=1)
         # The rank is not randomized: with n reference scores it can
         # never fall below 1/(n+1). That floor is what stops a young
         # monitor from alarming; it lifts as the reference grows.
@@ -640,7 +647,7 @@ class OnlineMonitor:
             return NEW_STATE, (), onset
         hmax = self._healthy_max(w)
         if hmax is None:
-            return MACHINE, (ch,), onset
+            return UNRESOLVED, (ch,), onset
         # Has the asset lived through enough stretches as long as this
         # run to call it a fault? A run of w rows is one event at the
         # scale of w rows. If clean life holds fewer scored blocks of
@@ -656,11 +663,11 @@ class OnlineMonitor:
             return int(np.isfinite(r).any(axis=1).sum())
 
         if scored(run_lv) < np.ceil(max(scored(lv), 1) ** (2.0 / 3.0)):
-            return NEW_STATE, (), onset
+            return UNRESOLVED, (ch,), onset
         Fw, pred = self._window(self.buf, w)
         sc = np.abs(self._score(Fw)[0])
         if self._familiar(sc[self.d: self.d + 1])[0] <= 1.0 / (self.gaps.size + 1.0):
-            return NEW_STATE, (), onset  # further out than any remembered gap
+            return UNRESOLVED, (ch,), onset  # further out than any remembered gap
         wm = np.where(self.buf_valid[-w:].mean(axis=0) >= 0.5, sc[: self.d], 0.0)
         ratio = np.nan_to_num(wm / np.maximum(hmax[: self.d], 1e-12))
         # Sensor or machine: replace one channel by what the others
@@ -694,15 +701,10 @@ class OnlineMonitor:
         halves = np.stack([F[-w: -(w // 2)].mean(axis=0), F[-(w // 2):].mean(axis=0)])
         sc = np.nan_to_num(np.abs(self._score(halves)[:, : self.d]))
         moved = sc[1] > hmax[: self.d]
-        # How long an episode may keep the monitor from learning is
-        # graded by maturity: never longer than the same fraction of
-        # the life lived before it that sets the learning delay. A
-        # young monitor cannot tell a fault from its own ignorance, so
-        # it must not stop learning for long; an old one can afford to.
-        outlived = self.T - ep["onset"] >= self.c["learn_delay_fraction"] * max(
-            ep["onset"], 1) and self.T - ep["onset"] >= self._delay_rows()
-        if np.any(sc[1][moved] > sc[0][moved]) and not outlived:
-            return  # still growing
+        if not np.isfinite(hmax[: self.d]).any():
+            return
+        if np.any(sc[1][moved] > sc[0][moved]):
+            return
         self.masked.pop()
         self.episode = None
         self.R[:] = 0.0
@@ -718,9 +720,12 @@ class OnlineMonitor:
 
         # fill invalid values: hold, then replace by the expectation
         xf = x.copy()
-        for i in range(c):
-            self.hold = np.where(valid[i], x[i], self.hold)
-            xf[i] = np.where(valid[i], x[i], self.hold)
+        if valid.all():
+            self.hold = x[-1].copy()
+        else:
+            for i in range(c):
+                self.hold = np.where(valid[i], x[i], self.hold)
+                xf[i] = np.where(valid[i], x[i], self.hold)
         if self.smooth is None:
             self.smooth = np.repeat(xf[:1], MEMORY_COPIES, axis=0)
         F, end = self._features(xf, self.smooth)
@@ -771,6 +776,14 @@ class OnlineMonitor:
                 if self.episode["kind"] != NEW_STATE:
                     continue
             kind, chans, onset = self._classify(lv, ch, end_row)
+            if kind == UNRESOLVED:
+                # Keep a diagnostic trace, even within a novelty episode.
+                # Freezing the immature learner here can permanently stall it.
+                if end_row > self.unresolved_until:
+                    out.append(Advisory(end_row - 1, kind, (self.columns[ch],),
+                                        onset, 2**lv))
+                self.unresolved_until = max(self.unresolved_until, end_row + self._delay_rows())
+                continue
             if self.episode is not None and kind == NEW_STATE:
                 continue
             self.episode = {"kind": kind, "onset": onset, "last_alarm": self.T}

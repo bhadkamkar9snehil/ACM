@@ -8,6 +8,7 @@ from collections import defaultdict
 import numpy as np
 
 from bench.cases import CADENCE_S, DAY, NEW_STATE, Case
+from online import UNRESOLVED
 from bench.methods import ROWS_PER_YEAR, Advisory, Method
 
 # An advisory raised up to one day after an event ended still belongs to
@@ -31,6 +32,8 @@ def replay(method: Method, case: Case, workdir) -> dict:
 def score_case(case: Case, adv: list[Advisory], secs: float = 0.0) -> dict:
     ev = case.event
     lo, hi = (ev.start, min(case.n, ev.end + GRACE_ROWS)) if ev else (case.n, case.n)
+    unresolved = [a for a in adv if a.kind == UNRESOLVED]
+    adv = [a for a in adv if a.kind != UNRESOLVED]
     inside = [a for a in adv if lo <= a.row < hi]
     # A "new operating state" notice on unlabelled data is not counted
     # against the false-advisory budget: a young asset really is
@@ -40,6 +43,8 @@ def score_case(case: Case, adv: list[Advisory], secs: float = 0.0) -> dict:
     rec = {
         "case": case.name, "asset_type": case.asset_type, "seed": case.seed,
         "rows": case.n, "seconds": secs,
+        "unresolved_rows": [a.row for a in unresolved],
+        "unresolved_in_window": any(lo <= a.row < hi for a in unresolved),
         "healthy_rows": case.n - (hi - lo),
         "false_advisories": len(outside),
         "false_rows": [a.row for a in outside],
@@ -68,8 +73,11 @@ def score_case(case: Case, adv: list[Advisory], secs: float = 0.0) -> dict:
 
 
 def summarize(records: list[dict]) -> dict:
-    healthy_rows = sum(r["healthy_rows"] for r in records)
-    false = sum(r["false_advisories"] for r in records)
+    # Event cases reuse prefixes and may include recovery after an injection.
+    # Estimate both numerator and denominator on dedicated healthy lives.
+    controls = {r["case"]: r for r in records if "kind" not in r}.values()
+    healthy_rows = sum(r["healthy_rows"] for r in controls)
+    false = sum(r["false_advisories"] for r in controls)
     years = healthy_rows / ROWS_PER_YEAR
     by = defaultdict(list)
     for r in records:
@@ -81,6 +89,7 @@ def summarize(records: list[dict]) -> dict:
         detection.append({
             "kind": kind, "shape": shape, "stage": stage, "cases": len(rs),
             "detected": sum(r["detected"] for r in rs),
+            "unresolved_only": sum(r["unresolved_in_window"] and not r["detected"] for r in rs),
             "median_delay_h": float(np.median(delays)) if delays else None,
             "misread": sum(bool(r.get("misread")) for r in rs),
         })
@@ -95,10 +104,12 @@ def summarize(records: list[dict]) -> dict:
         "false_advisories": false,
         "false_per_asset_year": false / years if years > 0 else None,
         "new_state_notices": sum(r.get("new_state_notices", 0) for r in records),
+        "unresolved_controls": sum(len(r["unresolved_rows"]) for r in controls),
+        "stray_on_event_cases": sum(r["false_advisories"] for r in records if "kind" in r),
         "false_first_week": sum(sum(x < 7 * DAY for x in r["false_rows"])
-                                for r in records),
+                                for r in controls),
         "false_by_asset_type": {
-            t: sum(r["false_advisories"] for r in records if r["asset_type"] == t)
+            t: sum(r["false_advisories"] for r in controls if r["asset_type"] == t)
             for t in sorted({r["asset_type"] for r in records})
         },
         "detection": detection,
@@ -108,25 +119,28 @@ def summarize(records: list[dict]) -> dict:
 
 
 def render(name: str, split: str, s: dict) -> str:
-    fy = s["false_per_asset_year"] or 0.0
+    rate = s["false_per_asset_year"]
+    fy = "unmeasured" if rate is None else f"{rate:.1f}"
     out = [
         f"### {name} on {split}",
         "",
         f"- cases: {s['cases']}; healthy exposure: "
         f"{s['healthy_asset_years']:.2f} asset-years",
         f"- false advisories: {s['false_advisories']} "
-        f"({fy:.1f} per asset-year; budget 1.0) by type "
+        f"({fy} per asset-year; budget 1.0) by type "
         f"{s['false_by_asset_type']}; {s['false_first_week']} of them in "
         f"an asset's first week",
+        f"- unresolved notices on controls: {s['unresolved_controls']}",
+        f"- stray fault advisories on event cases: {s['stray_on_event_cases']}",
         f"- new-state notices on unlabelled data: {s['new_state_notices']}",
         f"- cost: {s['microseconds_per_row']:.1f} microseconds per row",
         "",
-        "| kind | shape | onset age | detected | median delay h | misread |",
-        "|---|---|---|---|---|---|",
+        "| kind | shape | onset age | detected | unresolved only | median delay h | misread |",
+        "|---|---|---|---|---|---|---|",
     ]
     for d in s["detection"]:
         md = "-" if d["median_delay_h"] is None else f"{d['median_delay_h']:.1f}"
         out.append(f"| {d['kind']} | {d['shape']} | {d['stage']} | "
-                   f"{d['detected']}/{d['cases']} | {md} | {d['misread']} |")
+                   f"{d['detected']}/{d['cases']} | {d['unresolved_only']} | {md} | {d['misread']} |")
     out += ["", "Reported kind per true kind: " + str(s["confusion"]), ""]
     return "\n".join(out)

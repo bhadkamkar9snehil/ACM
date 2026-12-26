@@ -809,3 +809,57 @@ def test_telemetry_evidence_history_and_cases_endpoints(runtime):
 
     assert client.get("/api/telemetry/nope").status_code == 404
     assert client.get("/api/evidence-history/nope").status_code == 404
+
+
+def test_failed_scheduled_rebuild_leaves_evidence_and_cache_intact(runtime, monkeypatch):
+    key = "f/ok1"
+    em = runtime.monitors[key]
+    live = em.monitor
+    before = live.runtime_state()
+    calls = []
+
+    def refuse(candidate, *args, **kwargs):
+        calls.append(candidate)
+        candidate.bank = candidate.scorer = None
+        candidate.insufficient_reason = "test audit failed"
+        return False
+
+    monkeypatch.setattr(type(live), "calibrate_from_lifetime", refuse)
+    monkeypatch.setattr(runtime, "_save_monitor_cache", lambda key: pytest.fail("cache write"))
+    monkeypatch.setattr(runtime, "_save_wealth", lambda key: pytest.fail("wealth write"))
+    assert not runtime._rebuild(key)
+    assert em.monitor is live and live.bank is not None
+    assert live.runtime_state() == before
+    assert "test audit failed" in runtime.activity[-1]["msg"]
+    em.open_episode_start = "2026-01-01T00:00:00+00:00"
+    assert not runtime._rebuild(key)
+    assert len(calls) == 1 and calls[0] is not live
+
+
+def test_failed_score_retries_the_same_rows_once(tmp_path, monkeypatch):
+    from scoring.surprise import ConditionalSurpriseScorer
+
+    store = RawStore(tmp_path / "raw")
+    key = "retry"
+    seed_asset(store, key)
+    rt = Runtime(store=store, data_root=tmp_path, scorer_cls_override=ConditionalSurpriseScorer)
+    assert rt.onboard(key)
+    em = rt.monitors[key]
+    mon = em.monitor
+    before = mon.runtime_state()
+    cursor = rt.state.get_last_seen(key)
+
+    def fail_after_update(frame):
+        raise RuntimeError("failed after evidence update")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mon.scorer, "coverage", fail_after_update)
+        with pytest.raises(RuntimeError, match="failed after evidence update"):
+            rt.tick(key)
+    assert mon.runtime_state() == before and mon.scored_rows == 0
+    assert not em._health_index and not em.open_episode_start
+    assert rt.state.get_last_seen(key) == cursor
+    assert rt.tick(key) is not None
+    assert mon.scored_rows == store.row_count(key)
+    assert rt.tick(key) is None
+    rt.state.close()

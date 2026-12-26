@@ -34,6 +34,14 @@ KS_DISTORTION_THRESHOLD = 0.1  # KS distance above this = distorted channel
 MODEL_SICK_FRACTION = 0.5  # distorted-channel fraction that indicts the model
 
 
+def _distances(x, y):
+    """Pairwise Euclidean distance without a rows x samples x channels tensor."""
+    d2 = -2.0 * (x @ y.T)
+    d2 += np.einsum("ij,ij->i", x, x)[:, None]
+    d2 += np.einsum("ij,ij->i", y, y)
+    return np.sqrt(np.maximum(d2, 0, out=d2), out=d2)
+
+
 @dataclass
 class ConditionalSurpriseScorer:
     channels: list[str] = field(default_factory=list)
@@ -75,15 +83,16 @@ class ConditionalSurpriseScorer:
         z = np.nan_to_num(z, nan=0.0)
         n, d = z.shape
         gram = z.T @ z + RIDGE_LAMBDA * n * np.eye(d)
-        betas = np.zeros((d, d))
+        # Block inversion gives every leave-one-channel-out ridge fit from
+        # one factorization. Zero the diagonal before predicting.
+        precision = np.linalg.solve(gram, np.eye(d))
+        betas = -precision / np.diag(precision)[:, None]
+        np.fill_diagonal(betas, 0.0)
+        residuals = z - z @ betas.T
         resid_scales = np.empty(d)
         resid_grids = np.empty((d, PIT_GRID_K))
         for j in range(d):
-            idx = [k for k in range(d) if k != j]
-            g = gram[np.ix_(idx, idx)]
-            b = np.linalg.solve(g, z[:, idx].T @ z[:, j])
-            betas[j, idx] = b
-            resid = z[:, j] - z[:, idx] @ b
+            resid = residuals[:, j]
             med = float(np.median(resid))
             mad = 1.4826 * float(np.median(np.abs(resid - med)))
             resid_scales[j] = mad if mad > 1e-12 else max(float(np.std(resid)), 1e-9)
@@ -94,11 +103,8 @@ class ConditionalSurpriseScorer:
         # coverage reference: a subsample of fit rows + their own
         # nearest-neighbor spacing (the yardstick for 'familiar')
         step = max(1, n // 512)
-        self._fit_sample = z[::step][:512]
-        m = self._fit_sample.shape[0]
-        dd = np.sqrt(
-            ((self._fit_sample[:, None, :] - self._fit_sample[None, :, :]) ** 2).sum(-1)
-        )
+        self._fit_sample = z[::step][:512].copy()
+        dd = _distances(self._fit_sample, self._fit_sample)
         np.fill_diagonal(dd, np.inf)
         self._fit_nn_scale = float(np.median(dd.min(axis=1)))
         return self
@@ -165,9 +171,7 @@ class ConditionalSurpriseScorer:
         tail = self._standardize(self._aligned_matrix(frame.tail(128)))
         tail = np.nan_to_num(tail)
         # distance of each recent row to its nearest fit-sample row
-        d = np.sqrt(
-            ((tail[:, None, :] - self._fit_sample[None, :, :]) ** 2).sum(-1)
-        ).min(axis=1)
+        d = _distances(tail, self._fit_sample).min(axis=1)
         med_d = float(np.median(d))
         return float(np.exp(-max(0.0, med_d - self._fit_nn_scale)
                             / max(self._fit_nn_scale, 1e-9)))

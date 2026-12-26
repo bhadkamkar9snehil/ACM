@@ -64,3 +64,22 @@ def test_baseline_replays_and_summary_counts_exposure(tmp_path):
     assert rec["healthy_rows"] == case.n
     assert abs(s["healthy_asset_years"] - 2 / 365.25) < 1e-9
     assert s["false_advisories"] == rec["false_advisories"]
+
+
+def test_shared_prefix_and_unresolved_not_counted_as_fault_or_exposure():
+    from online import UNRESOLVED
+
+    control = C.make_case("pump", 0, healthy_rows=C.DAY)
+    clean = score_case(control, [Advisory(1, UNRESOLVED)])
+    records = [clean, clean]
+    for shape in ("step", "ramp"):
+        case = C.make_case("pump", 0, C.MACHINE, shape, "hours")
+        rec = score_case(case, [Advisory(5, C.SENSOR), Advisory(case.event.start, UNRESOLVED)])
+        assert not rec["detected"] and rec["unresolved_in_window"]
+        records.append(rec)
+    summary = summarize(records)
+    assert summary["healthy_asset_years"] == 1 / 365.25
+    assert summary["false_advisories"] == 0
+    assert summary["unresolved_controls"] == 1
+    assert summary["stray_on_event_cases"] == 2
+    assert summarize(records[2:])["false_per_asset_year"] is None

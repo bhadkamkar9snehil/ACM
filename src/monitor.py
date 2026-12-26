@@ -1,13 +1,14 @@
 """Per-asset monitor: scorer + e-process bank -> verdicts.
 
-Calibration split discipline: the scorer is fit on the first part of the
-calibration frame and the e-process calibration distribution comes from
+Calibration split discipline: the scorer is fit on the first part of each
+accepted operating segment and the e-process calibration distribution comes from
 scoring the held-out second part. In-sample residuals understate healthy
 spread; the split is not optional.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from dataclasses import dataclass
 
 import polars as pl
@@ -37,6 +38,23 @@ def _scorer_tag(scorer_cls) -> str:
     if scorer_cls is ConditionalSurpriseScorer:
         return "s4-condsurprise"
     return scorer_cls.__name__.lower()
+
+
+def _split_calibration(sample, change_starts=()):
+    """Hold out a consecutive tail in each accepted operating segment."""
+    if sample.is_empty():
+        return sample, sample
+    ts = sample.get_column(TIMESTAMP_COL)
+    cuts = {0, sample.height}
+    cuts.update(ts.search_sorted(datetime.fromisoformat(t)) for t in change_starts)
+    limits = sorted(cuts)
+    fit, held = [], []
+    for lo, hi in zip(limits, limits[1:]):
+        segment = sample.slice(lo, hi - lo)
+        split = int(segment.height * FIT_FRACTION)
+        fit.append(segment.head(split))
+        held.append(segment.slice(split))
+    return pl.concat(fit), pl.concat(held)
 
 
 @dataclass
@@ -119,9 +137,12 @@ class AssetMonitor:
                 ledger=ledger,
                 exclude_recent=0 if include_recent else None,
             )
-            split = int(sample.height * FIT_FRACTION)
-            scorer = self.scorer_cls().fit(sample.head(split))
-            held_out = sample.slice(split)
+            changes = (
+                e.start for e in ledger.episodes
+                if e.asset_key == self.asset_key and e.state == V.STATE_CHANGE
+            ) if ledger is not None else ()
+            fit, held_out = _split_calibration(sample, changes)
+            scorer = self.scorer_cls().fit(fit)
             calib_scores = scorer.score(held_out)
             alpha = float(const("ALPHA_PER_ASSET_YEAR")) / float(
                 const("REANCHORS_PER_YEAR")
@@ -137,11 +158,11 @@ class AssetMonitor:
             )
             self.avail_bank = self._build_avail_bank(sample, alpha, seed)
             self._build_horizon_banks(
-                sample.head(split), sample.slice(split), alpha, seed
+                fit, held_out, alpha, seed
             )
             self._build_transient_bank(sample, alpha, seed)
             self._build_dynamics_bank(
-                sample.head(split), sample.slice(split), alpha, seed
+                fit, held_out, alpha, seed
             )
             self._learn_anatomy(sample, seed)
             self.scorer = scorer

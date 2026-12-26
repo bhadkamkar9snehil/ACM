@@ -1,8 +1,10 @@
 # ACM - Asset Condition Monitor
 
 ACM monitors industrial assets from unlabeled sensor history. It learns each
-asset's normal behavior, accumulates anytime-valid statistical evidence, and
-raises falsifiable verdicts under a declared false-alarm budget.
+asset's reference behaviour and reports departures from that reference.
+The alarm budget depends on representative history and the assumptions of
+the statistical test. Use ACM in a monitored pilot. It cannot certify that
+a machine is safe or that an unfamiliar operating state is harmless.
 
 The product has one operator dial:
 
@@ -179,11 +181,16 @@ active source tree or CI surface.
 
 ## Current evidence
 
-The repository records two intentionally modest evidence statements rather than
-benchmark-tuned claims:
+The service uses the calibrated production monitor. The online and paired
+methods run only in the replay harness. The paired method flags sustained
+changes without assigning a physical cause. Compare the methods with
 
-- the operational soak passed its healthy/change/fault lifecycle criteria;
-- the CARE pilot showed clean normal events and mixed anomaly outcomes, including
-  faster detection from the GPU world model on the sampled bearing event.
+```bash
+uv run python -m bench.run --methods running-z paired online --split dev --seeds 0 --stages hours days weeks --healthy-days 30
+```
 
-Treat those as regression evidence, not universal performance guarantees.
+See [test results and limitations](docs/testing-and-datasets.md#paired-replay).
+Use a separate data root for each service trial. Keep plant alarms and
+protective functions independent of ACM.
+
+Run the [SKAB and MetroPT-3 replays](docs/testing-and-datasets.md#independent-pump-and-rail-replays) with `uv run python -m evidence.external --skab ../skab --metro ../metro.zip`.

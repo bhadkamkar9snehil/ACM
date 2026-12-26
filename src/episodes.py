@@ -25,7 +25,8 @@ matures with the ledger).
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from copy import copy
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import polars as pl
@@ -53,6 +54,7 @@ class EpisodicMonitor:
     novelty: NoveltyEngine = field(default_factory=NoveltyEngine)
     open_episode_start: str = ""
     _episode_scores: list[np.ndarray] = field(default_factory=list)
+    reanchor_reason: str = ""
     _episode_first_frame_ts: str = ""
     _health_index: list[float] = field(default_factory=list)
 
@@ -267,60 +269,65 @@ class EpisodicMonitor:
     def reanchor(self, store, last_verdict: V.Verdict, cache_root=None) -> bool:
         """Close the open episode into the ledger, recalibrate from the
         ledger-masked lifetime, reset episode state. The governed reset."""
+        episode = None
         if self.open_episode_start:
             seg = (
                 np.concatenate(self._episode_scores)
                 if self._episode_scores
                 else np.array([])
             )
-            self.ledger.add(
-                Episode(
-                    asset_key=self.asset_key,
-                    start=self.open_episode_start,
-                    end=self.monitor.last_ts,
-                    state=(
-                        "change-not-fault"
-                        if last_verdict.state == V.STATE_CHANGE
-                        else "alarm"
-                    ),
-                    note=json.dumps(
-                        {
-                            "channels": list(last_verdict.attribution),
-                            "shape": classify_shape(seg) if seg.size else "noisy",
-                            "peak_evidence": last_verdict.evidence,
-                            # health-index level at episode onset: calibrates
-                            # this asset's critical level for future horizons
-                            "onset_level": (
-                                float(np.mean(seg[: HEALTH_INDEX_CHUNK]))
-                                if seg.size
-                                else None
-                            ),
-                            # trajectory memory (manifold prognosis): the
-                            # episode's chunked surprise curve, capped
-                            "index_curve": [
-                                round(float(np.mean(seg[i : i + HEALTH_INDEX_CHUNK])), 4)
-                                for i in range(
-                                    0, min(seg.size, 64 * HEALTH_INDEX_CHUNK),
-                                    HEALTH_INDEX_CHUNK,
-                                )
-                                if seg[i : i + HEALTH_INDEX_CHUNK].size
-                                >= HEALTH_INDEX_CHUNK // 2
-                            ],
-                        }
-                    ),
-                )
+            episode = Episode(
+                asset_key=self.asset_key,
+                start=self.open_episode_start,
+                end=self.monitor.last_ts,
+                state=(
+                    "change-not-fault"
+                    if last_verdict.state == V.STATE_CHANGE
+                    else "alarm"
+                ),
+                note=json.dumps(
+                    {
+                        "channels": list(last_verdict.attribution),
+                        "shape": classify_shape(seg) if seg.size else "noisy",
+                        "peak_evidence": last_verdict.evidence,
+                        # health-index level at episode onset: calibrates
+                        # this asset's critical level for future horizons
+                        "onset_level": (
+                            float(np.mean(seg[: HEALTH_INDEX_CHUNK]))
+                            if seg.size
+                            else None
+                        ),
+                        # trajectory memory (manifold prognosis): the
+                        # episode's chunked surprise curve, capped
+                        "index_curve": [
+                            round(float(np.mean(seg[i : i + HEALTH_INDEX_CHUNK])), 4)
+                            for i in range(
+                                0, min(seg.size, 64 * HEALTH_INDEX_CHUNK),
+                                HEALTH_INDEX_CHUNK,
+                            )
+                            if seg[i : i + HEALTH_INDEX_CHUNK].size
+                            >= HEALTH_INDEX_CHUNK // 2
+                        ],
+                    }
+                ),
             )
+        # The staged ledger must never write to the durable store.
+        staged = copy(self.ledger)
+        staged.episodes = self.ledger.episodes + ([episode] if episode else [])
+        candidate = replace(self.monitor)
+        if not candidate.calibrate_from_lifetime(
+            store, ledger=staged, cache_root=cache_root,
+            include_recent=last_verdict.state == V.STATE_CHANGE,
+        ):
+            self.reanchor_reason = candidate.insufficient_reason
+            return False
+        if episode is not None:
+            self.ledger.add(episode)
+        self.monitor = candidate
         self.open_episode_start = ""
         self._episode_scores = []
-        # absorbing a CHANGE: the adjudicated plateau must enter the
-        # calibration reference or the same episode re-opens forever;
-        # closing a FAULT keeps the strict older-life-only reference
-        return self.monitor.calibrate_from_lifetime(
-            store,
-            ledger=self.ledger,
-            cache_root=cache_root,
-            include_recent=last_verdict.state == V.STATE_CHANGE,
-        )
+        self.reanchor_reason = ""
+        return True
 
     @staticmethod
     def _onset_ts(frame: pl.DataFrame, scores: np.ndarray) -> str:

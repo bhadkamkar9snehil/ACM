@@ -163,4 +163,43 @@ class Online(Method):
         return [Advisory(a.row, a.kind, a.channels) for a in self.m.step(x)]
 
 
-METHODS = {m.name: m for m in (RunningZ, CurrentBuild, Online)}
+class Paired(Method):
+    """Hourly complete-data challenger. Refresh after history doubles."""
+
+    name = "paired"
+
+    def __init__(self, rows_per_hour=60):
+        if rows_per_hour < 1:
+            raise ValueError("need at least one row per hour")
+        self.chunk_rows = rows_per_hour
+
+    def start(self, columns, workdir):
+        from collections import deque
+        from online import REFERENCE_CAP
+
+        self.columns = columns
+        self.history = deque(maxlen=2 * REFERENCE_CAP)
+        self.model = None
+        self.remaining = 0
+
+    def step(self, row0, ts, x):
+        from bench.paired import PairedReference
+
+        if len(x) != self.chunk_rows or not np.isfinite(x).all():
+            self.start(self.columns, None)
+            return []
+        if not self.remaining and len(self.history) >= 4:
+            # Two blocks per half is the minimum for within-half variation.
+            self.model = PairedReference(np.stack(self.history))
+            self.remaining = len(self.history)
+        self.history.append(x.copy())
+        if self.model is None:
+            return []
+        self.remaining -= 1
+        j = self.model.update(x)
+        if j is None:
+            return []
+        return [Advisory(row0 + len(x) - 1, None, (self.columns[j],))]
+
+
+METHODS = {m.name: m for m in (RunningZ, CurrentBuild, Online, Paired)}

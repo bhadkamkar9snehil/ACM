@@ -9,7 +9,7 @@ One asset is a fleet of one; there is no single-asset mode.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -776,6 +776,9 @@ class Runtime:
             self.log(asset_key, "service",
                      "re-anchored: episode closed, baseline recalibrated")
             self._save_monitor_cache(asset_key)
+            self._save_wealth(asset_key)
+        else:
+            self.log(asset_key, "service", f"re-anchor refused: {em.reanchor_reason}")
         return ok
 
     def health_series(self, asset_key: str) -> list[float]:
@@ -1111,10 +1114,22 @@ class Runtime:
             frame = frame.filter(pl.col(TIMESTAMP_COL) > since)
         verdict = None
         if not frame.is_empty():
-            self._set_last_seen(
-                asset_key, frame.get_column(TIMESTAMP_COL).max()
-            )
-            verdict = em.process(frame)
+            # Score before advancing the cursor. A scoring error after a bank
+            # update must not count the same evidence again on retry.
+            mon = em.monitor
+            before = mon.runtime_state()
+            checkpoint = mon.last_ts, mon.scored_rows, em.open_episode_start
+            health = em._health_index.copy()
+            count = len(em._episode_scores)
+            try:
+                verdict = em.process(frame)
+            except Exception:
+                mon.load_runtime_state(before)
+                mon.last_ts, mon.scored_rows, em.open_episode_start = checkpoint
+                em._health_index = health
+                del em._episode_scores[count:]
+                raise
+            self._set_last_seen(asset_key, frame.get_column(TIMESTAMP_COL).max())
             if asset_key in self.verdicts:
                 self.previous_verdicts[asset_key] = self.verdicts[asset_key]
             self.verdicts[asset_key] = verdict
@@ -1149,6 +1164,8 @@ class Runtime:
                         "change-not-fault absorbed: baseline re-anchored",
                     )
                     self._save_monitor_cache(asset_key)
+                else:
+                    self.log(asset_key, "service", f"change absorption deferred: {em.reanchor_reason}")
         self._bump_tick_count(asset_key)
         stagger = self._stagger(asset_key, salt=0) % REBUILD_EVERY_TICKS
         if (
@@ -1159,10 +1176,7 @@ class Runtime:
             # evidence of degradation)
             self.log(asset_key, "service",
                      "scheduled rebuild: recalibrating from lifetime")
-            em.monitor.calibrate_from_lifetime(
-                self.store, ledger=self.ledger, cache_root=self.cache_root
-            )
-            self._save_monitor_cache(asset_key)
+            self._rebuild(asset_key)
         stagger_i = self._stagger(asset_key, salt=1) % IMMUNE_EVERY_TICKS
         if (self._tick_counts[asset_key] + stagger_i) % IMMUNE_EVERY_TICKS == 0:
             self.immune_pass(asset_key)
@@ -1249,6 +1263,23 @@ class Runtime:
         }
 
     # ----------------------------------------------------- immune path
+    def _rebuild(self, asset_key: str) -> bool:
+        """Scheduled and self-test rebuilds must not erase a live monitor."""
+        em = self.monitors[asset_key]
+        if em.open_episode_start:
+            self.log(asset_key, "service", "rebuild deferred: open episode")
+            return False
+        candidate = replace(em.monitor)
+        if not candidate.calibrate_from_lifetime(
+            self.store, ledger=self.ledger, cache_root=self.cache_root
+        ):
+            self.log(asset_key, "service", f"rebuild refused: {candidate.insufficient_reason}")
+            return False
+        em.monitor = candidate
+        self._save_monitor_cache(asset_key)
+        self._save_wealth(asset_key)
+        return True
+
     def immune_pass(self, asset_key: str) -> dict:
         """Scheduled self-validation (S2 harness + PIT conformance), the
         unattended answer to 'is the detector still alive?'. Failures are
@@ -1349,10 +1380,8 @@ class Runtime:
                 "post-reanchor pass"
             )
         result["action"] = "rebuild" if sick else "none"
-        if sick:
-            em.monitor.calibrate_from_lifetime(
-                self.store, ledger=self.ledger, cache_root=self.cache_root
-            )
+        if sick and not self._rebuild(asset_key):
+            result["action"] = "deferred"
         self.immune_results[asset_key] = result
         try:  # durable (#136): the immune panel survives a restart
             self.state.upsert_immune(
