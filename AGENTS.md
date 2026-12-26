@@ -11,8 +11,9 @@ current guides under `docs/`. Historical review notes are archived in
 ACM (Asset Condition Monitor, version 2.0.0a0) is a self-learning,
 unsupervised condition monitor for industrial assets. The goal and its
 fixed constraints are in `docs/acm-goals-and-routes.md`, and the
-design ACM is being built to is in `docs/acm-design.md`. Read both before any design
-work. In short:
+design ACM is being built to is in `docs/acm-design.md`, with the current
+method, evidence and build order in `docs/acm-solution-design.md`. Read all
+three before any design work. In short:
 
 - No human in the loop: deployment, learning and operation do not
   depend on people. Operator feedback is a later addition, so do not

@@ -438,6 +438,12 @@ show an operator as they are.
 
 ### Next change to the design
 
+Superseded 2026-12-26. The first sentence below was tested and is wrong:
+given a near-perfect expectation this monitor found 1 of 40 faults,
+because it learns its evidence weight from the fault it is judging. The
+current plan is in [acm-solution-design.md](acm-solution-design.md). The
+original text is kept as the record.
+
 The expectation model is the weak part, not the test. The challenger
 of refinement 5 (the operating map, or fixed nonlinear features of the
 operating coordinates) is now needed for a measured reason: to remove
