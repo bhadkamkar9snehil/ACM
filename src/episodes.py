@@ -55,6 +55,8 @@ class EpisodicMonitor:
     open_episode_start: str = ""
     _episode_scores: list[np.ndarray] = field(default_factory=list)
     reanchor_reason: str = ""
+    change_since: str = ""
+    fault_end: str = ""
     _episode_first_frame_ts: str = ""
     _health_index: list[float] = field(default_factory=list)
 
@@ -84,7 +86,15 @@ class EpisodicMonitor:
                 self.open_episode_start = self._onset_ts(frame, scores)
             self._episode_scores.append(scores)
             verdict = self._enrich_alarm(verdict, frame)
+            if verdict.state == V.STATE_CHANGE:
+                if not self.change_since:
+                    self.change_since = (self.open_episode_start if len(self._episode_scores) == 1
+                                         else str(frame.get_column(TIMESTAMP_COL).min()))
+            else:
+                self.change_since = ""
+                self.fault_end = str(frame.get_column(TIMESTAMP_COL).max())
         else:
+            self.change_since = ""
             # only healthy stretches feed the recurrence memory
             self.novelty.extend(scores)
         return verdict
@@ -269,7 +279,7 @@ class EpisodicMonitor:
     def reanchor(self, store, last_verdict: V.Verdict, cache_root=None) -> bool:
         """Close the open episode into the ledger, recalibrate from the
         ledger-masked lifetime, reset episode state. The governed reset."""
-        episode = None
+        pending = []
         if self.open_episode_start:
             seg = (
                 np.concatenate(self._episode_scores)
@@ -311,9 +321,14 @@ class EpisodicMonitor:
                     }
                 ),
             )
+            # A later steady change cannot turn prior fault data healthy.
+            if last_verdict.state == V.STATE_CHANGE and self.fault_end and self.change_since:
+                pending.append(Episode(self.asset_key, episode.start, self.fault_end, "alarm"))
+                episode = replace(episode, start=self.change_since)
+            pending.append(episode)
         # The staged ledger must never write to the durable store.
         staged = copy(self.ledger)
-        staged.episodes = self.ledger.episodes + ([episode] if episode else [])
+        staged.episodes = self.ledger.episodes + pending
         candidate = replace(self.monitor)
         if not candidate.calibrate_from_lifetime(
             store, ledger=staged, cache_root=cache_root,
@@ -321,9 +336,10 @@ class EpisodicMonitor:
         ):
             self.reanchor_reason = candidate.insufficient_reason
             return False
-        if episode is not None:
-            self.ledger.add(episode)
+        self.ledger.add_many(pending)
+        self.fault_end = ""
         self.monitor = candidate
+        self.change_since = ""
         self.open_episode_start = ""
         self._episode_scores = []
         self.reanchor_reason = ""

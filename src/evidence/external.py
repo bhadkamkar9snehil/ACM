@@ -53,6 +53,7 @@ def _evaluate(name, fitted, frame, truth, cadence):
     active = False
     starts, changes, faults, kinds = [], [], [], Counter()
     states = Counter()
+    by_channel = Counter()
     for i in range(0, len(frame), 60):
         batch = frame.slice(i, 60)
         if fitted.bank is not None:
@@ -65,6 +66,7 @@ def _evaluate(name, fitted, frame, truth, cadence):
         for event in online.step(x[i:i+60]):
             kinds[event.kind] += 1
             if event.kind in ("machine", "sensor", "data"):
+                by_channel.update(event.channels)
                 faults.append(event.row)
             if event.kind == "machine":
                 changes.append(event.row)
@@ -73,7 +75,7 @@ def _evaluate(name, fitted, frame, truth, cadence):
                 refusal=fitted.insufficient_reason,
                 production=_score(starts, truth) if states else None,
                 online=_score(faults, truth), machine=_score(changes, truth),
-                notices=kinds)
+                notices=kinds, fault_channels=by_channel)
 
 
 def skab(root):
@@ -96,8 +98,12 @@ def metro(path):
         raw = pl.read_csv(z.read("MetroPT3(AirCompressor).csv"))
     frame = _frame(raw, "timestamp", raw.columns[2:]).sort("timestamp")
     # Score completed minutes at their final observation. Never fill gaps.
+    # Infer two-level controls from the reference alone. Averaging a
+    # switch creates fictitious intermediate readings and defeats typing.
+    history = frame.filter(pl.col("timestamp").dt.month() == 2)
+    binary = [c for c in raw.columns[2:] if history[c].drop_nulls().n_unique() == 2]
     data = frame.group_by_dynamic("timestamp", every="1m", label="datapoint").agg(
-        pl.col("timestamp").last().alias("end"), pl.exclude("timestamp").mean()
+        pl.col("timestamp").last().alias("end"), *[pl.col(c).last() if c in binary else pl.col(c).mean() for c in raw.columns[2:]]
     ).drop("timestamp").rename({"end": "timestamp"})
     train = data.filter(pl.col("timestamp").dt.month() == 2)
     test = data.slice(len(train))
@@ -109,7 +115,7 @@ def metro(path):
     base = AssetMonitor("metro")
     base.calibrate(train)
     result = _evaluate("MetroPT-3", base, test, truth, 60)
-    result.update(raw_rows=len(raw), fit_minutes=len(train),
+    result.update(binary=binary, raw_rows=len(raw), fit_minutes=len(train),
                   gap_count=int((np.diff(times).astype(int) > 60).sum()))
     paired = Paired()
     paired.start(data.columns[1:], None)

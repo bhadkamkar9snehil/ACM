@@ -35,12 +35,16 @@ class AvailabilityScorer:
     median_cadence_us: float = 0.0
 
     def fit(self, calib_frame: pl.DataFrame) -> "AvailabilityScorer":
+        self.scales.clear()
+        self.median_cadence_us = 0.0
         for c, dt in calib_frame.schema.items():
             if c == TIMESTAMP_COL or not dt.is_numeric():
                 continue
             x = calib_frame.get_column(c).to_numpy().astype(np.float64)
             x = x[np.isfinite(x)]
-            if x.size < 30:
+            # Binary controls normally hold their state. A flat state is
+            # not a loss of analogue variation, even with balanced duty.
+            if x.size < 30 or np.unique(x).size <= 2:
                 continue
             scale = 1.4826 * float(np.median(np.abs(x - np.median(x))))
             if scale > 1e-12:

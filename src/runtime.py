@@ -1119,6 +1119,7 @@ class Runtime:
             mon = em.monitor
             before = mon.runtime_state()
             checkpoint = mon.last_ts, mon.scored_rows, em.open_episode_start
+            timing = em.change_since, em.fault_end
             health = em._health_index.copy()
             count = len(em._episode_scores)
             try:
@@ -1126,6 +1127,7 @@ class Runtime:
             except Exception:
                 mon.load_runtime_state(before)
                 mon.last_ts, mon.scored_rows, em.open_episode_start = checkpoint
+                em.change_since, em.fault_end = timing
                 em._health_index = health
                 del em._episode_scores[count:]
                 raise
@@ -1193,7 +1195,7 @@ class Runtime:
     def _change_ripe_for_absorption(em, verdict: V.Verdict) -> bool:
         """True when an open change-not-fault episode's plateau has held
         for CHANGE_ABSORB_ANCHOR_PERIODS anchor periods (#89)."""
-        if verdict.state != V.STATE_CHANGE or not em.open_episode_start:
+        if verdict.state != V.STATE_CHANGE or not em.open_episode_start or not em.change_since:
             return False
         from constants import get as const
 
@@ -1201,7 +1203,7 @@ class Runtime:
             365.25 * 24 * 3600.0 / float(const("REANCHORS_PER_YEAR"))
         ) * float(const("CHANGE_ABSORB_ANCHOR_PERIODS"))
         try:
-            start = datetime.fromisoformat(em.open_episode_start)
+            start = datetime.fromisoformat(em.change_since)
             now = datetime.fromisoformat(str(verdict.at))
         except ValueError:
             return False

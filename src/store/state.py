@@ -148,6 +148,13 @@ class SqliteStateStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def add_episodes(self, episodes: list[dict]) -> None:
+        """Persist both parts of a mixed episode or neither (#144)."""
+        with self._lock, self._con:
+            self._con.execute("BEGIN")
+            for episode in episodes:
+                self.add_episode(episode)
+
     def add_episode(self, ep: dict) -> None:
         with self._lock:
             self._con.execute(

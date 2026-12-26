@@ -69,11 +69,21 @@ class EpisodeLedger:
             self.episodes = [Episode(**e) for e in data]
 
     def add(self, episode: Episode) -> None:
-        self.episodes.append(episode)
+        self.add_many([episode])
+
+    def add_many(self, episodes: list[Episode]) -> None:
+        if not episodes:
+            return
         if self.store is not None:
-            self.store.add_episode(asdict(episode))
+            self.store.add_episodes([asdict(e) for e in episodes])
+            self.episodes.extend(episodes)
         else:
-            self._save()
+            self.episodes.extend(episodes)
+            try:
+                self._save()
+            except Exception:
+                del self.episodes[-len(episodes):]
+                raise
 
     def remove(self, episode: Episode) -> None:
         """Drop one episode (bootstrap's self-refuting-mask guard, #92).

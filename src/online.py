@@ -152,6 +152,11 @@ class OnlineMonitor:
         self.p = d * (1 + MEMORY_COPIES)
         self.T = 0  # rows seen
         # intake
+        # Two observed levels can be switch positions. Holding either is
+        # not evidence of a failed transducer. A third level ends this
+        # provisional classification permanently, without a tag dictionary.
+        self.levels = np.full((2, d), np.nan)
+        self.multilevel = np.zeros(d, bool)
         self.last_val = np.full(d, np.nan)
         self.hold = np.zeros(d)
         self.run = np.zeros((2, d))  # current run: [repeat, missing]
@@ -206,13 +211,22 @@ class OnlineMonitor:
         valid = np.isfinite(x)
         new_flag = np.zeros((2, d), dtype=bool)
         # A complete chunk with no repeats cannot start or extend a run.
-        if (valid.all() and not self.run.any() and (x[0] != self.last_val).all()
+        if (self.multilevel.all() and valid.all() and not self.run.any() and (x[0] != self.last_val).all()
                 and (x[1:] != x[:-1]).all()):
             self.n_valid += c
             self.last_val = x[-1].copy()
             return valid, new_flag
         for i in range(c):
             ok = valid[i]
+            if not self.multilevel.all():
+                first, second = self.levels
+                first[ok & np.isnan(first)] = x[i, ok & np.isnan(first)]
+                fresh = ok & (x[i] != first)
+                add = fresh & np.isnan(second)
+                second[add] = x[i, add]
+                self.multilevel |= fresh & (x[i] != second)
+            # Count repeat history even before a third level arrives.
+            # Otherwise the first transition makes familiar holds look rare.
             same = ok & (x[i] == self.last_val)
             for which, cond, base in ((0, same, ok), (1, ~ok, np.ones(d, bool))):
                 ended = ~cond & (self.run[which] > 0)
@@ -227,12 +241,14 @@ class OnlineMonitor:
                 with np.errstate(divide="ignore"):
                     improbable = extra * np.log(rate) <= np.log(self.alpha_row)
                 hit = cond & (extra > 0) & improbable & ~self.flag[which]
+                if which == 0:
+                    hit &= self.multilevel
                 new_flag[which] |= hit
                 self.flag[which] |= hit
                 quiet = base & ~self.flag[which]
                 self.run_hits[which] += cond & quiet
                 self.n_valid[which] += quiet
-            self.last_val = np.where(ok, x[i], self.last_val)
+            self.last_val = np.where(ok, x[i], np.nan)
             valid[i] &= ~self.flag[0]
         return valid, new_flag
 
@@ -630,8 +646,8 @@ class OnlineMonitor:
             lv -= 1
         if self.ref[lv].size == 0:
             return None
-        with np.errstate(all="ignore"):
-            return np.nanmax(np.abs(self.ref_score[lv, : self.ref[lv].size]), axis=0)
+        scores = np.abs(self.ref_score[lv, : self.ref[lv].size])
+        return np.fmax.reduce(scores, axis=0)
 
     def _window(self, X: np.ndarray, w: int):
         """Filled rows -> (mean feature row of the last w rows, the
@@ -745,7 +761,7 @@ class OnlineMonitor:
 
         # intake advisories
         stuck = np.where(new_flag[0])[0]
-        varying = max(2, int(np.ceil(0.5 * (self.run_max[0] < self.T / 2).sum())))
+        varying = max(2, int(np.ceil(0.5 * (self.multilevel & (self.run_max[0] < self.T / 2)).sum())))
         if stuck.size >= varying:
             out.append(Advisory(self.T - 1, DATA, tuple(self.columns[j] for j in stuck),
                                 self.T - c))

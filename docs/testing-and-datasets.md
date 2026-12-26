@@ -336,3 +336,110 @@ Keep these runs as regression evidence. Do not adjust the alarm budget
 or parameters to match these examples. Future acceptance needs unseen
 assets and separate scoring of digital state duration, missing telemetry
 and physical degradation.
+
+### Switch states and baseline protection (#146, #144)
+
+The results above use e8682db and minute means for all channels.
+The revised adapter keeps the last sample of each two-level channel
+identified from February alone. It averages all other signals. This
+preserves switch positions but can miss a pulse within a minute.
+
+The online monitor requires three distinct finite readings before it
+treats repetition as a possible freeze. Missing data still count.
+Availability excludes one-level and two-level reference channels.
+A sensor frozen from startup cannot be distinguished from a constant
+input by repetition alone. Neither rule detects a switch stuck in a
+valid position. Both rules apply independently of the channel name.
+
+On MetroPT-3, six signals had two levels in February. These runs
+separate the input change from the detector change. Outside counts
+include machine, data and sensor alerts. None of these experiments
+detected a reported leak with a machine alert.
+
+| Online variant | Sampling | Outside | Inside | Machine total |
+| --- | --- | ---: | ---: | ---: |
+| e8682db | All means | 173 | 12 | 0 |
+| Discard early repeat counts | All means | 346 | 18 | 2 |
+| Discard early repeat counts | Preserve switches | 158 | 2 | 1 |
+| Retain repeat counts | All means | 173 | 12 | 0 |
+| Retain repeat counts | Preserve switches | 100 | 0 | 0 |
+
+The intermediate rule counted exposure but ignored repeats before
+the third distinct value. This made familiar holds look rare. Keep
+repeat history from the first reading and gate only the alert.
+With the original averaging, the corrected method matches the old
+totals. The reduction depends on preserving switch states in the
+adapter. Do not extrapolate it to historian averages.
+
+The final online replay produced 91 sensor and nine data notices.
+The paired model stayed silent. Production entered alarm 617 times,
+with one entry during June's leak. It assigned 84,595 minutes to alarm
+and 132,600 to change-not-fault. SKAB still had zero online detections
+in 34 experiments. These replays do not establish service performance.
+
+The runtime now counts only consecutive change verdicts toward
+automatic acceptance. After an intervening alarm it masks the earlier
+interval through the last fault frame. It commits both intervals in
+one transaction. This rule is conservative. A long sampling gap can
+still contribute elapsed time between verdicts. The direct benchmark
+does not exercise automatic acceptance.
+
+### Hydraulic test rig (#91)
+
+Use the [UCI 447 archive](https://archive.ics.uci.edu/static/public/447/condition+monitoring+of+hydraulic+systems.zip)
+from Helwig, Pignanelli and Schuetze, [DOI 10.24432/C5CW21](https://doi.org/10.24432/C5CW21),
+CC BY 4.0. Its SHA-256 is
+`24128aad2ee45eea7e6b63ebbd9992cdf25d0483a2cebefbfc13bc69079af1f2`.
+
+Run `uv run python -m evidence.hydraulic ../hydraulic.zip`.
+Use all 14 physical sensors in file order. Average within each second
+of each 60-second cycle. Exclude the three virtual channels and all
+labels from online training. Count each transition where any component gets
+worse once, including mixed transitions. Score machine notices in that
+cycle only. Count nominal cycles by all four component settings,
+regardless of the stability flag. These are rig settings, not a field
+failure log. The replay assumes consecutive cycles without downtime.
+
+The separate diagnostic compares consecutive cycle means and aligned
+one-second waveforms. For each sensor it divides mean squared change
+by the historical average of that quantity through the previous cycle.
+The largest ratio scores the cycle. Compare scores from cycle three
+onward by ROC AUC. A tie earns half credit. Report any setting change
+and worsening separately. A recovery counts against worsening.
+The diagnostic requires known cycle boundaries and does not raise alarms.
+
+Across 2,205 cycles (132,300 seconds), the online monitor emitted
+three sensor notices, four unresolved notices, four new states and
+no machine alerts. It missed all 57 worsening cycles. The 21 nominal
+cycles had no sensor or machine notices. Discarding early repeat
+counts produced 125 sensor notices, four unresolved notices, three
+new states and zero machine alerts. This small nominal sample
+cannot establish a false alarm rate.
+
+| Diagnostic | Any change AUC | Worsening AUC |
+| --- | ---: | ---: |
+| Cycle means | 0.489 | 0.602 |
+| Aligned waveforms | 0.511 | 0.655 |
+| Waveforms with alternate cycles rotated one second | 0.497 | 0.548 |
+
+The rotation was a separate sensitivity check. Timing matters.
+A new record high after the first score occurred twice for each
+unperturbed method. Neither record coincided with a setting change.
+
+A separate supervised test uses nearest class means for pump leakage
+(weak or severe). Train on the other two cooler settings. Divide each
+feature by its training standard deviation and omit constant features.
+The table shows true positives / false positives. Each held-out group
+has 328 leak cycles. Other components can be faulty in both classes.
+
+| Held-out cooler | No leak cycles | Cycle means | Waveforms | Centered waveforms |
+| --- | ---: | ---: | ---: | ---: |
+| 3% | 404 | 328 / 15 | 327 / 15 | 114 / 333 |
+| 20% | 404 | 0 / 0 | 0 / 0 | 0 / 0 |
+| 100% | 413 | 328 / 222 | 328 / 209 | 0 / 1 |
+
+Centering subtracts each sensor's own cycle mean. This was a follow-up
+after seeing the first two results. It failed to improve transfer.
+These folds share a rig and can use later training cycles. They measure
+transfer between settings, not prospective performance. None of these
+diagnostics changes the production detector.
