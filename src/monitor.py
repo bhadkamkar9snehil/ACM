@@ -9,7 +9,9 @@ spread; the split is not optional.
 from __future__ import annotations
 
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+from scoring.dwell import Dwell
 
 import polars as pl
 
@@ -79,6 +81,7 @@ class AssetMonitor:
     scored_rows: int = 0
     last_ts: str = ""
     insufficient_reason: str = ""
+    dwell: Dwell | None = None
 
     def calibrate(self, calib_frame: pl.DataFrame, seed: int = 0) -> bool:
         """Calibrate from a cold-start frame; thin data returns False."""
@@ -104,6 +107,7 @@ class AssetMonitor:
             self.scorer, self.bank = None, None
             self.insufficient_reason = str(exc)
             return False
+        self.dwell = Dwell(calib_frame)
         self.calib_rows = n
         self.insufficient_reason = ""
         self.model_epoch = MODEL_EPOCH_FMT.format(
@@ -170,6 +174,7 @@ class AssetMonitor:
             self.scorer, self.bank = None, None
             self.insufficient_reason = str(exc)
             return False
+        self.dwell = Dwell(sample)
         self.calib_rows = base.rows_total
         self.insufficient_reason = ""
         self.model_epoch = (
@@ -279,6 +284,17 @@ class AssetMonitor:
             self.anatomy = None
 
     def process(self, frame: pl.DataFrame) -> V.Verdict:
+        verdict = self._process(frame)
+        if self.dwell is None or self.bank is None:
+            return verdict
+        records = self.dwell.update(frame)
+        if not records:
+            return verdict
+        # Timing evidence explains a switch hold. It has no alpha share.
+        return replace(verdict, evidence_trail={**verdict.evidence_trail,
+                                               "dwell_records": records})
+
+    def _process(self, frame: pl.DataFrame) -> V.Verdict:
         if not frame.is_empty():
             self.last_ts = str(frame.get_column(TIMESTAMP_COL).max())
         if self.bank is None or self.scorer is None:
@@ -472,6 +488,8 @@ class AssetMonitor:
 
     def runtime_state(self) -> dict:
         out = {}
+        if self.dwell is not None and self.dwell.reference:
+            out["dwell"] = self.dwell.snapshot()
         for name in self._WEALTH_BANKS:
             bank = getattr(self, name, None)
             if bank is not None:
@@ -490,6 +508,8 @@ class AssetMonitor:
                 and bank.load_runtime_state(bank_state)
             ):
                 restored.append(name)
+        if self.dwell is not None and "bank" in restored and "dwell" in state:
+            self.dwell.restore(state["dwell"])
         return restored
 
 

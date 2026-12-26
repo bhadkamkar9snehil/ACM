@@ -443,3 +443,126 @@ after seeing the first two results. It failed to improve transfer.
 These folds share a rig and can use later training cycles. They measure
 transfer between settings, not prospective performance. None of these
 diagnostics changes the production detector.
+
+## Regime recovery (#143, #146)
+
+The default monitor reports new duration records for recurring
+two-level signals. The conditional alternative remains experimental.
+It improved one compressor replay but lost ground on SKAB.
+
+### Historical decisions
+
+- V11.4 (763f50c4) removed detector output from the regime basis.
+  Keep this separation. A channel cannot set its own expectation.
+- V11 (fa602c24, 27b2c009) used confidence-aware normalization and
+  novelty. Recover the fallback to global estimates. Do not force the
+  largest cluster to be the healthy state. Production may have several
+  legitimate operating states.
+- The OMR repair (33f260f) highlighted optimistic training residuals.
+  Keep the final alarm calibration separate from model selection.
+  The subsequent 66cbcc7 replay found additional false alerts.
+- The earlier code moved under lab in 8e3e7fd and left in f045bc0.
+  The operating map (ee9540f) remains a research comparator. The
+  online monitor already uses shared coordinates for familiarity.
+  Its default expectation remains linear with memory.
+
+### Live diagnostic
+
+The monitor learns a separate maximum duration per channel and level
+from complete runs with observed entry and exit. Two completed runs
+are the minimum evidence of recurrence. A missing value, a missing
+column, an unknown level or a gap beyond the availability limit
+breaks continuity. The first observed sample starts a lower bound.
+
+Read evidence_trail.dwell_records on the verdict. Each entry gives
+the channel, level, zero-based row within the batch, observed seconds,
+longest reference duration, previous record and reference count.
+One run can cross the prior record only once. The running record
+changes independently of the fitted baseline. A long fault can
+therefore hide a shorter recurrence from this diagnostic. A duration
+record alone cannot classify a fault or consume an alarm budget.
+Recovery requires matching bank and duration references.
+
+### Replay
+
+Run `uv run python -m evidence.regimes ../skab ../metro.zip` using
+the archives above. ContextScorer uses the peer prediction as a
+continuous operating coordinate. Equal-population bins estimate
+local median error and robust spread. The bin count follows the
+cube-root histogram rule. Interpolate between supported centers.
+Outside that support use the original prediction and scale. Compare
+forward Laplace loss on the second half of the fit partition per
+channel. Refit accepted corrections on that partition's full history.
+The production bank then uses the separate calibration partition.
+Use Runtime(scorer_cls_override=ContextScorer) for an isolated pilot.
+
+| Measurement | Default ridge | ContextScorer |
+| --- | ---: | ---: |
+| SKAB mean row ROC AUC, 34 runs | 0.760 | 0.752 |
+| SKAB normal score lag-one correlation | 0.768 | 0.754 |
+| MetroPT-3 reported leak windows with alarm entry | 1/4 | 2/4 |
+| MetroPT-3 alarm entries outside reports | 616 | 217 |
+| MetroPT-3 observed minutes classified as alarm | 84,595 | 36,120 |
+| MetroPT-3 observed minutes classified as change | 132,600 | 180,775 |
+
+For SKAB, fit on the normal recording and score each experiment
+separately. Measure lag on the second half of normal data after
+fitting the first half. Neither model passed bank calibration on
+the full normal recording. ContextScorer won 11 of 34 comparisons.
+In a separate check OperatingMap residuals averaged 0.649 AUC.
+Score ranking is not alarm recall.
+
+For MetroPT-3, count transitions at the end of each 60-row batch.
+The two ContextScorer entries were in May and June. The monitor
+spent almost the entire replay in alarm or change. Most of the
+difference is reclassification. This is not evidence of recovery.
+No scheduled rebuilds or automatic re-anchors ran in this replay.
+
+Before record tracking, crossing the fixed reference maximum alone
+gave 1,466 unmatched channel observations and overlaps in three
+reports. With tracking both models produced 48 channel records at
+25 distinct timestamps. April and June each contained one timestamp
+with three related channels. The other 23 timestamps were outside
+the reports. Neither count is an independent machine alarm.
+
+### Additional score comparisons
+
+Generate matched healthy and changed signals with bench.cases.make_case.
+Use both seeds, all five asset types and all four onset ages. Give
+the healthy control the same length. Check equality before onset.
+Fit only on that prefix and compare event rows with their healthy
+counterparts. Average per-case ROC AUC over 120 development pairs
+and 80 judging pairs, separately by intervention.
+
+| Intervention | Dev ridge | Dev context | Judge ridge | Judge context |
+| --- | ---: | ---: | ---: | ---: |
+| Machine step | 0.874 | 0.870 | 0.916 | 0.914 |
+| Machine ramp | 0.820 | 0.822 | 0.876 | 0.876 |
+| Sensor offset | 0.793 | 0.830 | 0.854 | 0.861 |
+| Sensor drift | 0.742 | 0.775 | 0.791 | 0.796 |
+| Legitimate new level | 0.844 | 0.799 | 0.917 | 0.919 |
+
+The last row measures how different a new operating point looks.
+A high score there can cause an unwanted alarm.
+
+### Online nonlinear check
+
+A separate experiment appended each raw channel squared to the
+online feature vector. The precision matrix excluded the entire
+target group, including its square. The extra block also participated
+in the shared-coordinate projection. This was a disposable experiment.
+The shipped online monitor is unchanged.
+
+For each of the five bench asset types and its two seeds, replay
+eight days at one-minute cadence in 60-row batches. Compare healthy
+operation, step and ramp wear, and sensor offset and drift. Faults
+start after three days. Both methods missed all 40 events across
+these 50 paired cases. Neither raised a fault on the ten healthy
+controls or before onset. This exposure cannot establish the annual
+false advisory rate.
+
+On healthy controls, take the median level-zero independence weight
+over sensors at the end of each run, then the median across runs.
+The weight increased from 0.0224 to 0.0230 on development assets
+and from 0.0465 to 0.0556 on judging assets. More weight did not
+translate into earlier detection. Issue #146 remains open.

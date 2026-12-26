@@ -93,7 +93,7 @@ def skab(root):
                         raw["anomaly"].to_numpy() == 1, 1)
 
 
-def metro(path):
+def metro_frames(path):
     with ZipFile(path) as z:
         raw = pl.read_csv(z.read("MetroPT3(AirCompressor).csv"))
     frame = _frame(raw, "timestamp", raw.columns[2:]).sort("timestamp")
@@ -112,10 +112,15 @@ def metro(path):
     for start, end in LEAKS:
         truth |= ((times >= np.datetime64("2020-" + start))
                   & (times < np.datetime64("2020-" + end) + np.timedelta64(1, "m")))
+    return data, train, test, truth, times, binary, len(raw)
+
+
+def metro(path):
+    data, train, test, truth, times, binary, raw_rows = metro_frames(path)
     base = AssetMonitor("metro")
     base.calibrate(train)
     result = _evaluate("MetroPT-3", base, test, truth, 60)
-    result.update(binary=binary, raw_rows=len(raw), fit_minutes=len(train),
+    result.update(binary=binary, raw_rows=raw_rows, fit_minutes=len(train),
                   gap_count=int((np.diff(times).astype(int) > 60).sum()))
     paired = Paired()
     paired.start(data.columns[1:], None)

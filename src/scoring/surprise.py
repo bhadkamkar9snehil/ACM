@@ -148,6 +148,9 @@ class ConditionalSurpriseScorer:
         z = np.nan_to_num(z, nan=0.0)
         pred = z @ self.betas.T
         resid = z - pred
+        return self._pit_from_residuals(resid)
+
+    def _pit_from_residuals(self, resid):
         grid_pos = np.linspace(0, 1, PIT_GRID_K)
         pits = np.empty_like(resid)
         for j in range(resid.shape[1]):
