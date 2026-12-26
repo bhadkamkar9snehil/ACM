@@ -1126,7 +1126,7 @@ class Runtime:
             mon = em.monitor
             before = mon.runtime_state()
             checkpoint = mon.last_ts, mon.scored_rows, em.open_episode_start
-            timing = em.change_since, em.fault_end
+            timing = em.change_since, em.fault_end, em.course
             health = em._health_index.copy()
             count = len(em._episode_scores)
             try:
@@ -1156,7 +1156,7 @@ class Runtime:
             except Exception:
                 mon.load_runtime_state(before)
                 mon.last_ts, mon.scored_rows, em.open_episode_start = checkpoint
-                em.change_since, em.fault_end = timing
+                em.change_since, em.fault_end, em.course = timing
                 em._health_index = health
                 del em._episode_scores[count:]
                 raise

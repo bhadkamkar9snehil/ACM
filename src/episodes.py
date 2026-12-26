@@ -32,6 +32,7 @@ import numpy as np
 import polars as pl
 
 import verdict as V
+from decision.course import Course
 from memory.ledger import Episode, EpisodeLedger
 from monitor import AssetMonitor
 from novelty import NoveltyEngine, classify_shape
@@ -58,6 +59,7 @@ class EpisodicMonitor:
     change_since: str = ""
     fault_end: str = ""
     _episode_first_frame_ts: str = ""
+    course: Course = field(default_factory=Course)
     _health_index: list[float] = field(default_factory=list)
 
     @property
@@ -86,6 +88,7 @@ class EpisodicMonitor:
                 self.open_episode_start = self._onset_ts(frame, scores)
             self._episode_scores.append(scores)
             verdict = self._enrich_alarm(verdict, frame)
+            self.course, verdict = self.course.assess(self.monitor, frame, scores, verdict)
             if verdict.state == V.STATE_CHANGE:
                 if not self.change_since:
                     self.change_since = (self.open_episode_start if len(self._episode_scores) == 1
@@ -338,6 +341,7 @@ class EpisodicMonitor:
             return False
         self.ledger.add_many(pending)
         self.fault_end = ""
+        self.course = Course()
         self.monitor = candidate
         self.change_since = ""
         self.open_episode_start = ""

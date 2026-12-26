@@ -47,6 +47,21 @@ def build_narrative_sections(
         )
 
     trail = v.evidence_trail or {}
+    course = trail.get("course", {})
+    message = {
+        "confirming-return": "Readings are back in range. Another batch must confirm recovery.",
+        "observing": "The original alarm remains open. Current readings need more observation.",
+        "incomplete": "Incomplete or interrupted telemetry prevents a recovery decision.",
+        "unfamiliar": "This combination of operating levels was absent from calibration. "
+                      "ACM has paused automatic acceptance.",
+        "other-evidence": "Another detector still holds an alarm. Check its evidence before re-anchoring.",
+        "returned-to-range": "Recent prediction errors returned to the calibrated range. "
+                             "The displayed peak belongs to the open event. Repair is unconfirmed.",
+        "persistent-deviation": "Prediction errors exceeded the reference range in successive batches. "
+                                "Check the attributed channels and operating conditions.",
+    }.get(course.get("status"))
+    if message:
+        add("evidence", message)
     domain = trail.get("domain", "magnitude")
     if v.state in (V.STATE_ALARM, V.STATE_ESCALATING, V.STATE_CHANGE):
         add(

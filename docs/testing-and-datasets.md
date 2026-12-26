@@ -698,3 +698,106 @@ With the same cut points, ContextScorer reduced the number of affected
 streams to five but raised alarm or escalation time to 257 hours.
 It is still an experimental option. A good fit to the first operating
 state does not show coverage of later states.
+
+## Episode decisions (#146)
+
+The alarm bank remembers the peak. The episode now also reports
+whether recent prediction errors still support that peak. This
+decision applies in EpisodicMonitor, including Runtime. It does
+not change AssetMonitor bank thresholds or the online experiment.
+
+Read `evidence_trail.course` on a magnitude alarm. A label describes
+the evidence, not the physical cause. The narrative explains it.
+
+- Observing keeps the first alarm visible.
+- Persistent deviation means two or more successive elevated batches.
+  Elevation requires a batch peak above the calibration maximum or a
+  mean above the largest calibration block mean.
+- Unfamiliar means the latest combination of learned levels was absent
+  from the reference. This does not identify all new operating points.
+- Incomplete means a missing input, a timing gap, invalid scores or
+  absent cadence. Neither incomplete nor unfamiliar evidence can
+  authorize an automatic baseline change.
+- Other evidence means an additional bank holds an alarm. The
+  magnitude recovery rule cannot downgrade it to watch.
+- Confirming return requires at least two consecutive blocks at the
+  longest calibrated scale after the initial alarm. The batch and
+  both blocks must be inside the upper reference bounds. At least
+  one block mean must be at or below the calibration median of block
+  means. A second qualifying batch moves the episode to watch.
+- Returned to range keeps watch while errors stay within those upper
+  bounds. It does not require crossing the median repeatedly. Renewed
+  evidence releases this override. The existing episode logic then
+  determines the verdict.
+
+The two checks operate on trailing blocks and can overlap across
+batches. Confirmation delay depends on batch size. Missing observations
+and unknown combinations break recovery. The original peak and open
+episode remain visible. Watch never certifies a repair or resets a
+bank. Re-anchoring clears the course. A failed tick restores it.
+A restart restores matching bank evidence and requires fresh recovery
+confirmation. A prior watch can therefore reopen as alarm.
+
+### Paired replay
+
+Run `uv run python -m evidence.course_replay`. Each arm uses the same
+fitted monitor and innovations. Disable only the course decision for
+the control. Ten seeds each supply 6,000 reference rows and 20 hourly
+batches of 60 minute readings. Change one of four coupled sensors by
+four units. The pulse lasts two hours. Relapse adds the same offset
+from hour eleven. The ramp grows linearly over the full test.
+
+| Scenario | Alarm hours before | After | Alarm entries before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Clean | 0 | 0 | 0 | 0 |
+| Two-hour pulse | 200 | 69 | 10 | 14 |
+| Sustained | 200 | 200 | 10 | 10 |
+| Ramp | 174 | 174 | 10 | 10 |
+| Relapse | 200 | 159 | 10 | 19 |
+
+The same ten seeds informed development. Count alarm and escalation
+as active. A re-entry after watch counts again. All ten relapse
+cases were active in the first relapse batch. One stayed active
+throughout. Attributing every re-entry to a new fault would
+overstate detection.
+
+Earlier attempts on the pulse cases gave 80 hours and 44 entries
+when every recovery check required a median crossing. Retaining
+watch inside the upper bounds gave 37 hours and 17 entries. That
+version also downgraded one batch during each of two simulated
+compressor faults. The final version requires confirmation.
+
+### Checks outside the development cases
+
+Repeat the five cases with seeds 100 through 104, offsets of one
+and two units and batches of 15, 60 and 120 minutes. Scale the ramp
+endpoint with the offset. Count active batches times batch duration.
+In 150 paired comparisons, first entry times matched the control.
+No active control batch during an injected deviation moved out of
+alarm or escalation. For the pulses, active time fell from 557 to
+234 hours and entries rose from 36 to 57. The same five reference
+streams recur across settings. These are sensitivity checks.
+
+At the healthy replay cut points above, ten of twelve streams armed.
+Alarm or escalation time fell from 247 to 222 hours. This replay
+uses the episode layer without scheduled service rebuilds. On the
+three-day training and five-day simulation replay, only 20 of 50
+cases armed. Compared with 3832211, active time and entry counts
+matched for each type. The four armed legitimate level changes
+still caused 348 alarm hours and eight entries.
+
+Repeat the regimes command above. The earlier MetroPT-3 results
+are the baseline. The new episode rules increase the alarm burden.
+
+| MetroPT-3 | Default | Experimental ContextScorer |
+| --- | ---: | ---: |
+| Reported windows with an alarm entry | 1/4 | 2/4 |
+| Outside entries before | 616 | 217 |
+| Outside entries after | 628 | 312 |
+| Observed alarm minutes before | 84,595 | 36,120 |
+| Observed alarm minutes after | 88,855 | 46,980 |
+
+Reports may omit events. Outside entries measure operator workload.
+Both scorers still refuse calibration on the SKAB normal reference.
+The episode rule cannot fix a poor reference or identify a safe
+new regime. These results do not support unattended operation.
