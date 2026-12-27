@@ -486,3 +486,42 @@ means and covariances. Memory does not grow with the sampling rate.
 | Keep `paired` and `online.py` for now | delete at once | `paired` is the baseline; `online.py` holds the data-fault checks step 6 needs |
 
 Scripts and tallies: `archive/experiments-2026-12-26/`.
+
+## 12. Real raw data (2026-12-27, #148)
+
+Cold start from the first row, one fixed method, no labels as input. Run with
+`python -m evidence.real`. "Chance" is what the same notices reach on average
+when the whole sequence is shifted in time. A notice up to a day after an event
+counts for it.
+
+| Data | Role | Events | Result |
+|---|---|---|---|
+| MetroPT2, train compressor, 1 Hz, 3 months | first contact | 2 reported failures | 2 of 2 found (chance 0.12, p 0.015); 3 notices, all inside |
+| Aventa wind turbine, 1 Hz, 1.25 years of data | first contact | 112 spells of the controller's alarm state | 13 fault claims, 12 inside (chance 4.5, p 0.0025); 12 of 112 spells claimed |
+| MetroPT-3, train compressor, 0.1 Hz, 7 months | development | 4 reported leaks | 3 of 4 found (chance 0.99, p 0.045); 26 notices, 3 inside |
+
+What this does and does not show:
+
+- The 13th turbine claim is a wind sensor that read exactly 0 for 16 hours while
+  the rotor turned. A real fault, not in the alarm state.
+- 100 of 112 alarm spells got no fault claim. Many are short, and a repeat of
+  what a reference already saw is not new to it. This is the largest open gap.
+- On the turbine ACM sees the stop that the alarm causes (blades feathered with
+  wind available). That is recognition of a fault state, not early warning.
+- The compressor failures are reported as "operation" or "changed", never as a
+  fault: the leak keeps every relation and only makes the machine run longer.
+- MetroPT2 is the same kind of machine as MetroPT-3, on which the third claim
+  was developed. It is a new recording, not a new kind of asset.
+
+**CARE is not raw data.** Farm A has 81 columns for 47 signals: 27 are maximum,
+minimum or standard deviation of others and 8 are energy totals. Rows are
+10-minute averages, most temperatures are rounded to a degree and power is
+rescaled. On four turbines (about a year each) all 81 columns gave 76 fault
+claims and the 46 averages gave 26, against a budget of about 4, and none of the
+4 documented faults was claimed in its window. Many of the claims in the
+81-column run came in weather colder than anything learned: the model
+extrapolates while the place is judged familiar. Open.
+
+**Sealed for the final test, not opened:** water-supply pumps (Zenodo 13808085,
+one year, separate raw sensors, recorded faults) and PreDist (Zenodo 19496480).
+The UCI hydraulic rig is not used here: 37 hours with faults from the start.

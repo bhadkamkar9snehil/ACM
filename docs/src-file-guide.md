@@ -102,6 +102,8 @@ negative control proving why the conditional scorer is required.
 
 ## Evidence
 
+- **`evidence/real.py`** - cold-start replay of raw machine data through
+  `detector.py`, scored against reported events and against chance.
 - **`evidence/download_care.py`** - partial CARE-to-Compare archive downloader.
 - **`evidence/care_replay.py`** - labelled CARE regression/evidence replay
   through the production runtime. Labels are evaluation-only.

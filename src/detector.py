@@ -412,16 +412,17 @@ def episodes(ref: Relations | Levels, live: Hours) -> tuple[list[Episode], np.nd
                 out.append(Episode(finding, claimed, released, onset, outside, -size))
                 begin = None if released is None else released + 1
     # Several channels can break at once: the strongest comes first.
-    return sorted(out, key=lambda e: (e.claimed, -e.size)), strange
+    return sorted(out, key=lambda e: (e.claimed, e.finding.kind == CHANGED, -e.size)), strange
 
 
 def report(seen: list[Episode]) -> list[Episode]:
     """One finding per event. A channel whose change was already under way
-    when another channel of the same kind was claimed belongs to that claim."""
+    when another channel of the same kind was claimed belongs to that claim,
+    and a fault already says that something changed."""
     out: list[Episode] = []
     for e in seen:
-        if not any(g.finding.kind == e.finding.kind and e.start <= g.claimed
-                   for g in out):
+        covers = {e.finding.kind, FAULT} if e.finding.kind == CHANGED else {e.finding.kind}
+        if not any(g.finding.kind in covers and e.start <= g.claimed for g in out):
             out.append(e)
     return out
 

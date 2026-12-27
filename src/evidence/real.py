@@ -1,0 +1,154 @@
+"""Cold-start replay of real, raw machine data through src/detector.py.
+
+    uv run python -m evidence.real metropt3 PATH.csv|PATH.zip
+    uv run python -m evidence.real metropt2 PATH.csv
+    uv run python -m evidence.real aventa PATH.csv
+
+ACM gets time stamps and numeric channels from the first row on. Events come
+from the operator's reports or the machine's own alarm state; they are used
+only for scoring. A count of hits means little by itself, because a method
+that alarms often also hits often, so every count is given next to the count
+that the same notices reach on average when shifted in time.
+
+Sources, all CC BY 4.0: MetroPT-3 (UCI 791), MetroPT2 (Zenodo 7766691),
+Aventa AV-7 (Zenodo 15700928).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from zipfile import ZipFile
+
+import numpy as np
+import polars as pl
+
+from detector import CHANGED, FAULT, OPERATION, Detector, Finding, Hours
+
+CHUNK_H = 512  # hours per step; the findings do not depend on it
+GRACE_H = 24  # a notice up to a day after an event still belongs to it
+
+
+@dataclass(frozen=True)
+class Source:
+    clock: str
+    events: tuple[tuple[str, str, str], ...] = ()
+    alarm: tuple[str, float] | None = None  # channel, value: the machine's own label
+    leave_out: tuple[str, ...] = ()
+
+
+SOURCES = {
+    "metropt3": Source("timestamp", (
+        ("2020-04-18T00:00", "2020-04-18T23:59", "air leak"),
+        ("2020-05-29T23:30", "2020-05-30T06:00", "air leak"),
+        ("2020-06-05T10:00", "2020-06-07T14:30", "air leak"),
+        ("2020-07-15T14:30", "2020-07-15T19:00", "air leak")),
+        leave_out=("",)),  # the row number
+    "metropt2": Source("timestamp", (
+        ("2022-06-04T10:19", "2022-06-04T14:23", "air leak"),
+        ("2022-07-11T10:10", "2022-07-14T10:22", "oil leak"))),
+    # State 13 is "Alarm - fault condition". The state and a running daily
+    # maximum are the controller's own conclusions, not measurements.
+    "aventa": Source("Datetime", alarm=("StatusAnlage", 13.0),
+                     leave_out=("StatusAnlage", "MaxWindHeute")),
+}
+
+
+def load(path: Path, source: Source) -> tuple[np.ndarray, np.ndarray, list[str], np.ndarray | None]:
+    """Seconds (UTC), channels, names, and the machine's alarm flag per row."""
+    data = path
+    if path.suffix == ".zip":
+        with ZipFile(path) as z:
+            data = z.read(next(n for n in z.namelist() if n.endswith(".csv")))
+    f = pl.read_csv(data, infer_schema_length=10_000, ignore_errors=True)
+    f = f.with_columns(pl.col(source.clock).str.to_datetime(strict=False, time_zone="UTC"))
+    f = f.drop_nulls(source.clock).sort(source.clock)
+    names = [c for c in f.columns if c != source.clock and c not in source.leave_out]
+    alarm = None
+    if source.alarm:
+        alarm = (f[source.alarm[0]] == source.alarm[1]).fill_null(False).to_numpy()
+    return (f[source.clock].dt.epoch("s").to_numpy(),
+            f.select(pl.col(names).cast(pl.Float32)).to_numpy(), names, alarm)
+
+
+def alarm_events(seconds: np.ndarray, alarm: np.ndarray, index: np.ndarray) -> np.ndarray:
+    """(events, hours): runs of hours spent mostly in the alarm state. Hours
+    without data do not end a run."""
+    hour = seconds // 3600
+    keep = np.isin(hour, index)
+    at = np.searchsorted(index, hour[keep])
+    n = len(index)
+    on = 2 * np.bincount(at, alarm[keep], n) > np.bincount(at, minlength=n)
+    edge = np.diff(np.concatenate([[0], on.astype(int), [0]]))
+    out = np.zeros((int((edge == 1).sum()), n), dtype=bool)
+    for row, a, b in zip(out, np.flatnonzero(edge == 1), np.flatnonzero(edge == -1)):
+        row[a:b] = True
+    return out
+
+
+def reported_events(source: Source, index: np.ndarray) -> np.ndarray:
+    hour = index.astype("datetime64[h]")
+    return np.array([(hour + np.timedelta64(1, "h") > np.datetime64(a)) & (hour <= np.datetime64(b))
+                     for a, b, _ in source.events])
+
+
+def against_chance(at: np.ndarray, events: np.ndarray, grace: int = GRACE_H) -> dict:
+    """Events with a notice, and notices inside an event, next to what the
+    same notices reach when the whole sequence is shifted in time."""
+    n = events.shape[1]
+    wide = events.copy()
+    for row in wide:
+        last = np.flatnonzero(row)
+        if last.size:
+            row[last[-1]:last[-1] + 1 + grace] = True
+    inside = wide.any(axis=0)
+    out = {"notices": len(at), "events": len(events)}
+    for name, count in (("events_found", lambda t: wide[:, t].any(axis=1).sum()),
+                        ("notices_inside", lambda t: inside[t].sum())):
+        got = int(count(at)) if len(at) else 0
+        chance = np.array([count((at + s) % n) for s in range(n)]) if len(at) else np.zeros(1)
+        out[name] = got
+        out[name + "_by_chance"] = round(float(chance.mean()), 2)
+        out[name + "_p"] = round(float((chance >= got).mean()), 4)
+    return out
+
+
+def replay(hours: Hours, rows: int) -> list[Finding]:
+    d = Detector(rows)
+    return [f for s in range(0, len(hours), CHUNK_H) for f in d.step(hours[s:s + CHUNK_H])]
+
+
+def run(name: str, path: Path) -> dict:
+    source = SOURCES[name]
+    seconds, x, names, alarm = load(path, source)
+    hours, rows = Hours.of_times(seconds, x)
+    found = replay(hours, rows)
+    events = (alarm_events(seconds, alarm, hours.index) if alarm is not None
+              else reported_events(source, hours.index))
+    out = {"data": name, "channels": len(names), "hours": len(hours),
+           "asset_years": round(len(hours) / 8766, 2),
+           "notices": dict(Counter(f.kind for f in found))}
+    for label, kinds in ((FAULT, (FAULT,)), (CHANGED, (CHANGED,)), (OPERATION, (OPERATION,)),
+                         ("any", (FAULT, CHANGED, OPERATION))):
+        at = np.searchsorted(hours.index, [f.hour for f in found if f.kind in kinds])
+        out[label] = against_chance(at, events)
+    out["findings"] = [
+        {"from": str(np.datetime64(f.start, "h")), "claimed": str(np.datetime64(f.hour, "h")),
+         "kind": f.kind, "channel": names[f.channel], "sign": f.sign} for f in found]
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("name", choices=SOURCES)
+    ap.add_argument("path", type=Path)
+    a = ap.parse_args()
+    print(json.dumps(run(a.name, a.path), indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
