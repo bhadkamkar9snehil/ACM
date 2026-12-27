@@ -616,3 +616,51 @@ spread with the same yearly budget, closing after a quiet day.
 
 A numeric defect was fixed on the way: with several thousand independent hours
 the limit became not-a-number and ACM would have gone silent.
+
+### 12.3 Persistent relationship faults (#151)
+
+Duration cannot establish that a broken relationship is healthy. This
+overrides the stable-change rule in section 6.5 for faults in familiar
+conditions. Levels still adapt independently. A previously unseen operating
+state without a fault can still enter the relationship reference.
+
+At the point where outside evidence equals the reference length, freeze
+relationship learning for the asset. Keep the original claims in
+`Detector.persistent_faults`. Check successive blocks the size of that
+reference, so recovery uses the same amount of history that triggered
+protection. Discard these blocks. For each affected channel require a block
+without a fault, enough familiar samples for two original windows separated
+by the correlation span, and a mean inside both witnesses' limits. Resume
+learning with subsequent hours only after all held channels clear.
+
+A repair can take nearly two blocks to confirm. A permanent equipment
+change that breaks an old relation may leave the hold in place indefinitely.
+During a hold the relationship detector reports new fault channels but
+suppresses change notices and repeats on held channels. Fault evidence for
+additional channels can be split across block boundaries. A leak that looks
+exactly like load is still an operation notice. This detector is used by
+the witness benchmark and raw replay. It does not replace the service.
+
+Synthetic check against 0ba6ea3: tests/test_detector.py plant, 1500 hours,
+seeds 0 through 19. Change channel 2 from hour 150 through 899 by +10 or a
+linear ramp from 0 to +20. Inspect the relationship reference at hour 900,
+then replay 600 repaired hours. For the regime control apply the permanent
+five-channel shift in test_new_operating_regime_still_learns at hour 150.
+
+| Outcome | Before | After |
+|---|---|---|
+| Offset runs with suspect hours in reference | 20/20 | 0/20 |
+| Offset runs with a fault after repair | 20/20 | 0/20 |
+| Ramp runs with suspect hours in reference | 3/20 | 0/20 |
+| Ramp runs with a fault after repair | 0/20 | 0/20 |
+| Regime changes learned without fault | 20/20 | 20/20 |
+
+The first ramp implementation waited for all channels to permit a refresh.
+A weaker second fault left 804 hours pending. Protection now starts on the
+first channel to reach parity. The largest pending ramp block at hour 900
+was 68 hours in these runs.
+
+The 222 development cases gave the same summary except timing. The 592
+all-split cases gave 0 false fault advisories in 2.63 healthy asset-years,
+8 unresolved control notices, 56/128 machine and 73/192 sensor detections.
+These are simulation results. The raw results above predate this change.

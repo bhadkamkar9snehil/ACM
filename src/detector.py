@@ -4,10 +4,9 @@ The one law: nothing used to judge an hour may be computed from that hour,
 from anything after it, or from an hour already under suspicion.
 - A reference (`Relations`, `Levels`) is frozen when built.
 - `episodes` is a pure function of a reference and the hours after it.
-- Hours that broke a relation in a familiar place, and hours at a level that
-  life does not explain, are never learned by the definition they broke,
-  unless on some channel they come to outnumber the life that calls them
-  strange. Then normal has moved, and learning starts again from there.
+- A sustained fault freezes relationship learning until the old relation
+  holds again in familiar conditions. Duration alone cannot prove health.
+- Levels can still adapt when an unusual load outlasts the old reference.
 
 The one exception: hours in an unfamiliar place are learned. Until they are,
 the place stays unfamiliar and nothing can be said about it.
@@ -472,6 +471,11 @@ class Detector:
         self.watches = [Watch(kind, rows_per_hour, first_reference_h, memory_scale)
                         for kind in (Relations, Levels)]
 
+    @property
+    def persistent_faults(self) -> tuple[Finding, ...]:
+        """Original claims still blocking a relationship reference change."""
+        return tuple(self.watches[0].held.values())
+
     def step(self, new: Hours) -> list[Finding]:
         return sorted((f for w in self.watches for f in w.step(new)), key=lambda f: f.hour)
 
@@ -487,6 +491,7 @@ class Watch:
         self.live: Hours | None = None  # hours since the current one was frozen
         self.ref: Relations | Levels | None = None
         self.next_at = first_reference_h
+        self.held: dict[int, Finding] = {}
         self.told = 0  # positions in `live` already reported on
 
     def step(self, new: Hours) -> list[Finding]:
@@ -494,6 +499,11 @@ class Watch:
         self.live = new if self.live is None else self.live + new
         out: list[Finding] = []
         while True:
+            if self.held:
+                out.extend(self._check_return())
+                if self.told or not len(self.live):
+                    return out
+                continue
             seen, strange = (episodes(self.ref, self.live) if self.ref and len(self.live)
                              else ([], np.zeros(self.live.mean.shape, dtype=bool)))
             stop, learn, moved = self._refresh_at(seen, strange)
@@ -502,12 +512,55 @@ class Watch:
             self.told = end
             if stop is None:
                 return out
+            if moved and self.define is Relations:
+                # The old rule would train on these faults. Keep the original
+                # witnesses and discard the suspect rows, including this hour.
+                for e in seen:
+                    if e.claimed < end and e.finding.kind == FAULT and (
+                            e.released is None or e.released >= stop):
+                        self.held.setdefault(e.finding.channel, e.finding)
+                self.live = self.live[end:]
+                self.told = 0
+                continue
             clean = self.live[:end][learn]
             self.life = clean if moved else self.life + clean
             self.live = self.live[end:]
             self.told = 0
             self.ref = self._define()
             self.next_at = 2 * len(self.life)
+
+    def _check_return(self) -> list[Finding]:
+        """Check one reference-length block without learning any of it.
+
+        A return needs at least as much familiar evidence as the original
+        claim. Both witnesses must accept the mean. Silence in an unknown
+        place cannot clear a fault. Never retain a growing fault history.
+        """
+        length = len(self.life)
+        block = self.live[:length]
+        seen, _ = episodes(self.ref, block)
+        faults = [e for e in seen if e.finding.kind == FAULT]
+        fresh = [e for e in faults if e.finding.channel not in self.held]
+        out = [e.finding for e in report(fresh) if e.claimed >= self.told]
+        self.told = len(block)
+        if len(block) < length:
+            return out
+
+        active = {e.finding.channel for e in faults}
+        track = self.ref.tracks(block)[0]
+        for j, f in list(self.held.items()):
+            n = len(track.at[j])
+            if j in active or n < 2 * f.window + track.gap[j] - 1:
+                continue
+            i = track.size(n)
+            if all(m.below[i, j] <= s[-1] / n <= m.above[i, j]
+                   for m, s in zip(track.normals, track.sums[j])):
+                del self.held[j]
+        for e in faults:
+            self.held.setdefault(e.finding.channel, e.finding)
+        self.live = self.live[length:]
+        self.told = 0
+        return out
 
     def _define(self) -> Relations | Levels:
         """A new reference from as much recent life as is worth remembering."""
@@ -546,7 +599,7 @@ class Watch:
             outside[e.outside, j] += np.minimum(
                 e.finding.window, np.diff(e.outside, prepend=e.start - 1))
         outside = np.maximum(outside.cumsum(0), strange.cumsum(0))
-        # Strange hours that outnumber the life they were judged by are normal.
+        # At parity, levels restart and relationships enter a hold.
         life = 2 * self.ref.n if self.ref else n + 1
         normal = outside >= life
         since = np.where(normal.any(axis=0), normal.argmax(axis=0), n)
@@ -554,6 +607,10 @@ class Watch:
         edges = np.unique(np.append(since[since < n], [0, n]))
         for lo, hi in zip(edges[:-1], edges[1:]):
             moved = since <= lo
+            if self.define is Relations and moved.any():
+                # A second, weaker fault must not postpone protection of
+                # the first. Neither channel can enter the reference.
+                return int(lo), at[:0], True
             first = np.min(known[:, ~moved], axis=1, initial=n)
             clean = at + 1 - np.bincount(first, minlength=n + 1)[:n].cumsum()
             idle = ~busy[:, ~moved].any(axis=1)

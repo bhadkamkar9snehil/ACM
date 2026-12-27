@@ -232,3 +232,51 @@ def test_memory_follows_the_rhythm_of_the_asset():
     life = Detector(ROWS)
     life.step(hours(fast))
     assert len(life.watches[1].life) <= 2 * quick
+
+
+def test_persistent_fault_repair_and_recurrence():
+    x = shifted(1200, 150, 2, 10, 600)
+    x[1000 * ROWS:, 2] += 10
+    h = Hours.of_rows(x, ROWS)
+    d = Detector(ROWS)
+    first = d.step(h[:600])
+    assert [f for f in first if f.kind == FAULT] == list(d.persistent_faults)
+    assert d.persistent_faults[0].channel == 2
+    assert d.watches[0].life.index.max() < 150
+    assert len(d.watches[0].live) < len(d.watches[0].life)
+    repair = d.step(h[600:1000])
+    assert not d.persistent_faults
+    assert not [f for f in repair if f.kind == FAULT]
+    again = d.step(h[1000:])
+    assert [(f.channel, f.sign) for f in again if f.kind == FAULT] == [(2, 1)]
+    assert first + repair + again == run(x) == run(x, 37)
+
+
+def test_unfamiliar_hours_cannot_clear_a_persistent_fault():
+    x = shifted(900, 150, 2, 10, 450)
+    x[450 * ROWS:] += np.array([200, 300, 480, -100, 720.0])
+    d = Detector(ROWS)
+    d.step(Hours.of_rows(x, ROWS))
+    assert d.persistent_faults[0].channel == 2
+    assert d.watches[0].life.index.max() < 150
+
+
+def test_gradual_degradation_does_not_train_the_reference():
+    x = plant(1200)
+    x[150 * ROWS:, 2] += np.linspace(0, 20, 1050 * ROWS)
+    h = Hours.of_rows(x, ROWS)
+    d = Detector(ROWS)
+    findings = d.step(h)
+    assert any(f.channel == 2 for f in d.persistent_faults)
+    assert d.watches[0].life.index.max() < 150
+    assert len(d.watches[0].live) < len(d.watches[0].life)
+    assert findings == run(x, 43)
+
+
+def test_new_operating_regime_still_learns():
+    x = plant(1200)
+    x[150 * ROWS:] += np.array([200, 300, 480, -100, 720.0])
+    d = Detector(ROWS)
+    assert {f.kind for f in d.step(Hours.of_rows(x, ROWS))} == {CHANGED, OPERATION}
+    assert not d.persistent_faults
+    assert all(w.life.index.max() > 150 for w in d.watches)
