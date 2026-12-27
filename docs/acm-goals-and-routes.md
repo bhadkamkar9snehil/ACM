@@ -310,6 +310,15 @@ never declared finished on the strength of numbers that were tuned.
 6. **Limits are stated.** What ACM cannot detect is written down and
    shown to the operator, as in `acm-design.md` sections 9 and 11.
 
+7. **No data set shapes the method** (owner, 2026-12-27). A data set may
+   reveal a defect. A change is then allowed only if (a) the reason can be
+   stated for any asset, without naming the data set; (b) a small synthetic
+   test reproduces the defect; (c) the same version is rerun on every other
+   data set and on the simulated machines, and all results are reported;
+   (d) no constant is chosen from the result. A data set that has prompted
+   a change is development data from then on. Missed events of one data set
+   are not a to-do list. `src/detector.py` never sees asset or channel names.
+
 ### What can honestly be promised
 
 No design can be proved in advance to work on every asset in every

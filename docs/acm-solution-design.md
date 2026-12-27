@@ -498,7 +498,7 @@ counts for it.
 |---|---|---|---|
 | MetroPT2, train compressor, 1 Hz, 3 months | first contact | 2 reported failures | 2 of 2 found (chance 0.12, p 0.015); 3 notices, all inside |
 | Aventa wind turbine, 1 Hz, 1.25 years of data | first contact | 112 spells of the controller's alarm state | 13 fault claims, 12 inside (chance 4.5, p 0.0025); 12 of 112 spells claimed |
-| MetroPT-3, train compressor, 0.1 Hz, 7 months | development | 4 reported leaks | 3 of 4 found (chance 0.99, p 0.045); 26 notices, 3 inside |
+| MetroPT-3, train compressor, 0.1 Hz, 7 months | development | 4 reported leaks | 3 of 4 found (chance 0.79); 21 notices, 3 inside |
 
 What this does and does not show:
 
@@ -525,3 +525,31 @@ extrapolates while the place is judged familiar. Open.
 **Sealed for the final test, not opened:** water-supply pumps (Zenodo 13808085,
 one year, separate raw sensors, recorded faults) and PreDist (Zenodo 19496480).
 The UCI hydraulic rig is not used here: 37 hours with faults from the start.
+
+### 12.1 Is ACM fitted to these data? (audit of 2026-12-27, #149)
+
+Run with `python -m evidence.real NAME FILE --audit`.
+
+- **A dependence on units was found and removed.** A flat channel was recognised
+  by an absolute size, so MetroPT-3 gave 26 or 20 notices depending on units.
+  The size is now relative to the channel's own numeric resolution. Notices are
+  identical under any units, zero point or column order; a test pins it. The 3
+  MetroPT-3 fault claims, all outside reported leaks, went away with it.
+- **The changes prompted by MetroPT-3 also helped where they were not made.**
+  Version before them against version after: MetroPT2 1 of 2 failures to 2 of 2;
+  turbine fault claims inside alarms 4 of 5 to 12 of 13. Simulated machines:
+  false advisories unchanged.
+- **First reference, 24 h:** halving or doubling it leaves the three results
+  essentially unchanged.
+- **Reference cap, 1024 h: not safe yet.** On the turbine, 512, 1024 and 2048 h
+  give 5, 13 and 10 fault claims, of which 4, 12 and 9 are inside alarms. Claims
+  stay about 2.5 times better than chance, but how much is found depends on the
+  number, and the shipped value happens to look best. By rule 2 of the rules of
+  evidence it must be replaced by something derived. It was set before any of
+  these data were replayed and has not been moved.
+- **A channel left out by hand.** The turbine's running daily maximum was
+  excluded. With it: 11 fault claims, all inside alarms, 24 operation notices
+  instead of 15. The conclusion holds; plug and play has to cope with it.
+- **Development data from now on:** MetroPT2 and Aventa too, because their
+  results are known. Only the sealed sets can judge.
+- **Missing:** a plain baseline has not been run on the raw data (rule 5).

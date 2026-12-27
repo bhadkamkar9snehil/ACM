@@ -198,7 +198,7 @@ Use a separate data root for each service trial. Keep plant alarms and
 protective functions independent of ACM.
 
 Replay raw data from real machines through the new detector with
-`uv run python -m evidence.real {metropt3,metropt2,aventa} FILE`
+`uv run python -m evidence.real {metropt3,metropt2,aventa} FILE [--audit]`
 ([results](docs/acm-solution-design.md#12-real-raw-data-2026-12-27-148)).
 
 Run the [SKAB and MetroPT-3 replays](docs/testing-and-datasets.md#independent-pump-and-rail-replays) with `uv run python -m evidence.external --skab ../skab --metro ../metro.zip`.

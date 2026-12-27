@@ -188,3 +188,23 @@ def test_budget_and_power_on_every_asset_type(tmp_path):
     assert s["false_per_asset_year"] <= 1
     assert sum(d["detected"] for d in s["detection"]) >= len(types)
     assert TwoWitness.rows_per_hour == HOUR
+
+
+def test_findings_do_not_depend_on_units_offset_or_column_order():
+    """How a site records its data must not change what ACM says. Until
+    2026-12-27 a flat channel was recognised by an absolute size, and
+    MetroPT-3 gave 26 or 20 notices depending on the units."""
+    x = shifted(400, 300, 2, 4.0)
+    flat = np.full(len(x), 0.1)  # its mean is not exact in binary
+    late = np.full(len(x), 0.3)
+    late[200 * ROWS:] += 0.05 * np.random.default_rng(3).standard_normal(len(x) - 200 * ROWS)
+    x = np.column_stack([x, x[:, 0], flat, late])
+    d = x.shape[1]
+    want = {(f.kind, f.hour, f.channel) for f in run(x)}
+    assert any(hour >= 300 for _, hour, _ in want)
+    for seed in range(3):
+        rng = np.random.default_rng(seed)
+        order = rng.permutation(d)
+        y = x[:, order] * 10 ** rng.uniform(-4, 4, d)
+        y = y + y.std(axis=0) * rng.uniform(-50, 50, d)
+        assert {(f.kind, f.hour, int(order[f.channel])) for f in run(y)} == want

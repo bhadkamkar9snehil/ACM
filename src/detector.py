@@ -45,6 +45,9 @@ REFERENCE_CAP_H = 1024
 """Hours one reference covers. A memory limit; it also bounds how old the
 definition of normal can be (about 43 days)."""
 RIDGE_GRID = 10.0 ** np.arange(-7, 2)
+RESOLUTION = float(np.finfo(np.float32).eps)
+"""Relative size below which a movement may be rounding: historians commonly
+store single precision. Relative, so results do not depend on units."""
 
 FAULT, CHANGED, OPERATION = "fault", "changed", "operation"
 
@@ -166,11 +169,11 @@ class Normal:
     """How a residual behaves in healthy life, from hours that did not help
     to define it, and what it may do before healthy life cannot explain it."""
 
-    def __init__(self, r: np.ndarray) -> None:
+    def __init__(self, r: np.ndarray, floor: np.ndarray) -> None:
         self.span = correlation_span(r)
         self.centre = r.mean(axis=0)
         s = r.std(axis=0, ddof=1)
-        self.live = s > 1e-9
+        self.live = s > floor
         self.scale = np.where(self.live, s, np.inf)
         kurtosis = np.maximum(3, (((r - self.centre) / self.scale) ** 4).mean(axis=0))
         self.neff = len(r) / self.span
@@ -203,8 +206,12 @@ class Witness:
         c = learn.mean - self.mean
         gram = learn.cov.mean(axis=0) + c.T @ c / len(c)
         sd = np.sqrt(np.diag(gram))
-        self.sd = np.where(sd > 0, sd, 1.0)
-        gram = gram / self.sd / self.sd[:, None]
+        floor = RESOLUTION * np.abs(learn.mean).max(axis=0)
+        self.dead = sd <= floor  # never moved: nothing can be learned from it
+        self.sd = np.where(self.dead, 1.0, sd)
+        self.unit = np.where(self.dead, 0.0, 1 / self.sd)
+        self.floor = floor
+        gram = gram * self.unit * self.unit[:, None]
         n = len(learn) * rows
         others = np.array([[k for k in range(d) if k != j] for j in range(d)])
         g = gram[others[:, :, None], others[:, None, :]]
@@ -227,15 +234,19 @@ class Witness:
         inv = np.einsum("jki,ji,jli->jkl", u, 1 / shrink[j, best], u)
         self.reach[j[:, None, None], others[:, :, None], others[:, None, :]] = inv
 
-        self.normal = Normal(self.residual(check))
+        self.normal = Normal(self.residual(check), floor * self.unit @ np.abs(self.weights))
 
     def residual(self, h: Hours) -> np.ndarray:
-        return (h.mean - self.mean) / self.sd @ self.weights
+        return (h.mean - self.mean) * self.unit @ self.weights
+
+    def woken(self, h: Hours) -> np.ndarray:
+        """Hours and channels in which a channel moves that never did."""
+        return self.dead & (np.abs(h.mean - self.mean) > self.floor)
 
     def leverage(self, h: Hours) -> np.ndarray:
-        z = (h.mean - self.mean) / self.sd
+        z = (h.mean - self.mean) * self.unit
         out = np.einsum("hk,jkl,hl->hj", z, self.reach, z, optimize=True)
-        return out + np.einsum("hkl,jkl->hj", h.cov / self.sd / self.sd[:, None],
+        return out + np.einsum("hkl,jkl->hj", h.cov * self.unit * self.unit[:, None],
                                self.reach, optimize=True)
 
 
@@ -246,8 +257,8 @@ class Places:
     def __init__(self, learn: Hours, check: Hours, w: Witness, rows: int) -> None:
         self.w = w
         d = len(w.sd)
-        z = (learn.mean - w.mean) / w.sd
-        gram = learn.cov.mean(axis=0) / w.sd / w.sd[:, None] + z.T @ z / len(z)
+        z = (learn.mean - w.mean) * w.unit
+        gram = learn.cov.mean(axis=0) * w.unit * w.unit[:, None] + z.T @ z / len(z)
         value, axis = np.linalg.eigh(gram)
         # Directions several channels share, above the noise edge.
         axis = axis[:, value > (1 + sqrt(d / (len(learn) * rows))) ** 2]
@@ -255,9 +266,10 @@ class Places:
         self.seen = [z @ a for a in self.axes]
         self.radius = self._distance(check).max(axis=0)
         self.lever = w.leverage(check).max(axis=0)
+        self.asleep = ~w.woken(check).any(axis=0)
 
     def _distance(self, h: Hours) -> np.ndarray:
-        z = (h.mean - self.w.mean) / self.w.sd
+        z = (h.mean - self.w.mean) * self.w.unit
         out = np.empty(z.shape)
         for j, (a, seen) in enumerate(zip(self.axes, self.seen)):
             c = z @ a
@@ -266,7 +278,10 @@ class Places:
         return out
 
     def familiar(self, h: Hours) -> np.ndarray:
-        return (self._distance(h) <= self.radius) & (self.w.leverage(h) <= self.lever)
+        woken = self.w.woken(h) & self.asleep
+        others = woken.sum(axis=1, keepdims=True) - woken  # not the judged channel
+        return ((self._distance(h) <= self.radius) & (self.w.leverage(h) <= self.lever)
+                & (others == 0))
 
 
 class Relations:
@@ -298,7 +313,9 @@ class Levels:
 
     def __init__(self, life: Hours, rows: int) -> None:
         n = self.n = len(life) // 2
-        self.normals = Normal(life.mean[:n]), Normal(life.mean[n:2 * n])
+        self.normals = tuple(
+            Normal(part, RESOLUTION * np.abs(part).max(axis=0))
+            for part in (life.mean[:n], life.mean[n:2 * n]))
 
     def tracks(self, live: Hours) -> list[Track]:
         return [Track(OPERATION, self.normals, [live.mean] * 2,

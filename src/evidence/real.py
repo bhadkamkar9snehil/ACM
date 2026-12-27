@@ -26,7 +26,8 @@ from zipfile import ZipFile
 import numpy as np
 import polars as pl
 
-from detector import CHANGED, FAULT, OPERATION, Detector, Finding, Hours
+from detector import (CHANGED, FAULT, FIRST_REFERENCE_H, OPERATION, REFERENCE_CAP_H,
+                      Detector, Finding, Hours)
 
 CHUNK_H = 512  # hours per step; the findings do not depend on it
 GRACE_H = 24  # a notice up to a day after an event still belongs to it
@@ -116,12 +117,40 @@ def against_chance(at: np.ndarray, events: np.ndarray, grace: int = GRACE_H) -> 
     return out
 
 
-def replay(hours: Hours, rows: int) -> list[Finding]:
-    d = Detector(rows)
+def replay(hours: Hours, rows: int, **constants) -> list[Finding]:
+    d = Detector(rows, **constants)
     return [f for s in range(0, len(hours), CHUNK_H) for f in d.step(hours[s:s + CHUNK_H])]
 
 
-def run(name: str, path: Path) -> dict:
+def other_units(hours: Hours, seed: int = 0) -> Hours:
+    """The same asset recorded in other units with other zero points."""
+    rng = np.random.default_rng(seed)
+    d = hours.mean.shape[1]
+    scale = 10 ** rng.uniform(-3, 3, d)
+    spread = np.maximum(hours.mean.std(axis=0), 1e-6)
+    return Hours(hours.index, (hours.mean + spread * rng.uniform(-9, 9, d)) * scale,
+                 hours.cov * scale * scale[:, None])
+
+
+def audit(hours: Hours, rows: int, events: np.ndarray) -> dict:
+    """Is the result a property of the method, or of its numbers and of how
+    this data set was recorded? Each constant halved and doubled."""
+    out = {}
+    for label, h, constants in (
+            ("as shipped", hours, {}),
+            ("other units", other_units(hours), {}),
+            ("first reference halved", hours, {"first_reference_h": FIRST_REFERENCE_H // 2}),
+            ("first reference doubled", hours, {"first_reference_h": FIRST_REFERENCE_H * 2}),
+            ("reference cap halved", hours, {"reference_cap_h": REFERENCE_CAP_H // 2}),
+            ("reference cap doubled", hours, {"reference_cap_h": REFERENCE_CAP_H * 2})):
+        found = replay(h, rows, **constants)
+        out[label] = {kind: against_chance(np.searchsorted(
+            hours.index, [f.hour for f in found if kind in (f.kind, "any")]), events)
+            for kind in (FAULT, "any")}
+    return out
+
+
+def run(name: str, path: Path, audited: bool = False) -> dict:
     source = SOURCES[name]
     seconds, x, names, alarm = load(path, source)
     hours, rows = Hours.of_times(seconds, x)
@@ -138,6 +167,8 @@ def run(name: str, path: Path) -> dict:
     out["findings"] = [
         {"from": str(np.datetime64(f.start, "h")), "claimed": str(np.datetime64(f.hour, "h")),
          "kind": f.kind, "channel": names[f.channel], "sign": f.sign} for f in found]
+    if audited:
+        out["audit"] = audit(hours, rows, events)
     return out
 
 
@@ -145,8 +176,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("name", choices=SOURCES)
     ap.add_argument("path", type=Path)
+    ap.add_argument("--audit", action="store_true",
+                    help="also replay with each constant halved and doubled, and in other units")
     a = ap.parse_args()
-    print(json.dumps(run(a.name, a.path), indent=1))
+    print(json.dumps(run(a.name, a.path, a.audit), indent=1))
     return 0
 
 
