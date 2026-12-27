@@ -204,7 +204,8 @@ class Paired(Method):
 
 class TwoWitness(Method):
     """src/detector.py: the method of docs/acm-solution-design.md. A fault
-    claim is unclassified; a change in an unfamiliar place is unresolved."""
+    claim is unclassified, a change in an unfamiliar place is unresolved, and
+    an unexplained level is a new operating state."""
 
     name = "witness"
     rows_per_hour = 60
@@ -223,12 +224,13 @@ class TwoWitness(Method):
         self.detector = Detector(self.rows_per_hour, **self.overrides)
 
     def step(self, row0, ts, x):
-        from detector import FAULT, Hours
+        from detector import CHANGED, FAULT, OPERATION, Hours
         from online import UNRESOLVED
 
         n = self.rows_per_hour
+        kinds = {FAULT: None, CHANGED: UNRESOLVED, OPERATION: NEW_STATE}
         found = self.detector.step(Hours.of_rows(x, n, row0 // n))
-        return [Advisory((f.hour + 1) * n - 1, None if f.kind == FAULT else UNRESOLVED,
+        return [Advisory((f.hour + 1) * n - 1, kinds[f.kind],
                          (self.columns[f.channel],)) for f in found]
 
 

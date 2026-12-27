@@ -1,11 +1,26 @@
-"""Change detector: two independent witnesses, familiar places, recurring evidence.
+"""One asset's monitor: two witnesses, familiar places, lasting evidence.
 
 The one law: nothing used to judge an hour may be computed from that hour,
-from anything after it, or from an hour still under suspicion. The first two parts hold by
-construction: a `Reference` is frozen when built, and `judge` is a pure
-function of a Reference and the hours that came after it. The third is not
-built yet: when life doubles, the next Reference also learns hours that were
-part of a finding (step 5 of the plan). Until then this is a bench method.
+from anything after it, or from an hour already under suspicion.
+- A reference (`Relations`, `Levels`) is frozen when built.
+- `episodes` is a pure function of a reference and the hours after it.
+- Hours that broke a relation in a familiar place, and hours at a level that
+  life does not explain, are never learned by the definition they broke,
+  unless on some channel they come to outnumber the life that calls them
+  strange. Then normal has moved, and learning starts again from there.
+
+The one exception: hours in an unfamiliar place are learned. Until they are,
+the place stays unfamiliar and nothing can be said about it.
+
+It makes three separate claims:
+- FAULT: relations between channels broke in a familiar operating place;
+- CHANGED: they broke in an unfamiliar one, so the cause is open;
+- OPERATION: a channel stays at a level its own history does not explain. A
+  leak that makes a compressor run all day looks like demand; the data cannot
+  tell them apart, so ACM reports the fact only.
+
+The yearly budget holds for residuals, which healthy life leaves steady. Levels
+follow the load, so OPERATION runs above it, mostly in an asset's first week.
 
 An asset is reduced to hourly statistics (mean and within-hour covariance).
 Everything here is linear in the channels, so nothing is lost by that, and
@@ -31,7 +46,7 @@ REFERENCE_CAP_H = 1024
 definition of normal can be (about 43 days)."""
 RIDGE_GRID = 10.0 ** np.arange(-7, 2)
 
-FAULT, CHANGED = "fault", "changed"
+FAULT, CHANGED, OPERATION = "fault", "changed", "operation"
 
 
 @dataclass(frozen=True)
@@ -52,6 +67,25 @@ class Hours:
         c = b - mean[:, None]
         return cls(first + np.flatnonzero(ok), mean, c.transpose(0, 2, 1) @ c / rows)
 
+    @classmethod
+    def of_times(cls, seconds: np.ndarray, x: np.ndarray, first: int = 0) -> tuple[Hours, int]:
+        """Clock hours from sorted time stamps, and the usual rows per hour.
+        Rows with a missing value are left out. An hour with under half the
+        usual rows is absent: its mean would speak for the wrong hour."""
+        ok = np.isfinite(x).all(axis=1)
+        x, hour = x[ok], (seconds[ok] // 3600).astype(int) - first
+        index, start, count = np.unique(hour, return_index=True, return_counts=True)
+        rows = int(np.median(count)) if len(count) else 0
+        full = np.flatnonzero(2 * count >= rows)
+        d = x.shape[1]
+        mean, cov = np.empty((len(full), d)), np.empty((len(full), d, d))
+        for k, h in enumerate(full):
+            b = x[start[h]:start[h] + count[h]]
+            mean[k] = b.mean(axis=0)
+            c = b - mean[k]
+            cov[k] = c.T @ c / len(b)
+        return cls(index[full], mean, cov), rows
+
     def __len__(self) -> int:
         return len(self.index)
 
@@ -65,11 +99,22 @@ class Hours:
 
 @dataclass(frozen=True)
 class Finding:
-    hour: int
-    channel: int
     kind: str
+    channel: int
     sign: int
+    start: int  # hour the change is first seen in the evidence
+    hour: int  # hour the claim is made
     window: int  # hours averaged in each exceedance
+
+
+@dataclass(frozen=True)
+class Episode:
+    finding: Finding
+    claimed: int  # positions in the hours given to `episodes`
+    released: int | None  # None while it lasts
+    start: int
+    outside: np.ndarray  # ends of the exceedances, from the claim on
+    size: float  # evidence at the claim, in units of its limit
 
 
 # --------------------------------------------------------------- statistics
@@ -117,6 +162,36 @@ def correlation_span(r: np.ndarray) -> np.ndarray:
     return np.maximum(1, np.ceil(span)).astype(int)
 
 
+class Normal:
+    """How a residual behaves in healthy life, from hours that did not help
+    to define it, and what it may do before healthy life cannot explain it."""
+
+    def __init__(self, r: np.ndarray) -> None:
+        self.span = correlation_span(r)
+        self.centre = r.mean(axis=0)
+        s = r.std(axis=0, ddof=1)
+        self.live = s > 1e-9
+        self.scale = np.where(self.live, s, np.inf)
+        kurtosis = np.maximum(3, (((r - self.centre) / self.scale) ** 4).mean(axis=0))
+        self.neff = len(r) / self.span
+        # Serial dependence and heavy tails both cost degrees of freedom.
+        self.dof = 2 * self.neff / (kurtosis - 1) - 1
+        self.low, self.high = r.min(axis=0), r.max(axis=0)
+        self.windows = 2 ** np.arange(int(np.log2(max(1, len(r) // 2))) + 1)
+        # One year of the budget covers every hour, channel and window length;
+        # 1/(i(i+1)) over window lengths sums to one.
+        i = np.arange(1, len(self.windows) + 1)
+        cost = HOURS_PER_YEAR * r.shape[1] * i * (i + 1) / ALPHA_PER_ASSET_YEAR
+        t = t_quantile(0.5 / cost[:, None], self.dof)
+        k = np.maximum(self.windows[:, None] / self.span, 1)
+        reach = np.where(self.live, t, np.inf) * np.where(self.live, self.scale, 1.0) \
+            * np.sqrt(1 / k + 1 / self.neff)
+        # Lowest and highest window mean that healthy life explains,
+        # as distances from the centre: (windows, channels).
+        self.below = np.minimum(self.low - self.centre, -reach)
+        self.above = np.maximum(self.high - self.centre, reach)
+
+
 # ----------------------------------------------------------------- witnesses
 class Witness:
     """Predicts every channel from the others. Learns from one stretch of
@@ -152,17 +227,7 @@ class Witness:
         inv = np.einsum("jki,ji,jli->jkl", u, 1 / shrink[j, best], u)
         self.reach[j[:, None, None], others[:, :, None], others[:, None, :]] = inv
 
-        r = self.residual(check)
-        self.span = correlation_span(r)
-        self.centre = r.mean(axis=0)
-        s = r.std(axis=0, ddof=1)
-        self.live = s > 1e-9
-        self.scale = np.where(self.live, s, np.inf)
-        kurtosis = np.maximum(3, (((r - self.centre) / self.scale) ** 4).mean(axis=0))
-        self.neff = len(r) / self.span
-        # Serial dependence and heavy tails both cost degrees of freedom.
-        self.dof = 2 * self.neff / (kurtosis - 1) - 1
-        self.low, self.high = r.min(axis=0), r.max(axis=0)
+        self.normal = Normal(self.residual(check))
 
     def residual(self, h: Hours) -> np.ndarray:
         return (h.mean - self.mean) / self.sd @ self.weights
@@ -172,17 +237,6 @@ class Witness:
         out = np.einsum("hk,jkl,hl->hj", z, self.reach, z, optimize=True)
         return out + np.einsum("hkl,jkl->hj", h.cov / self.sd / self.sd[:, None],
                                self.reach, optimize=True)
-
-    def limits(self, windows: np.ndarray, cost: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Lowest and highest window mean that healthy life explains, when a
-        two-sided test may be wrong with probability 1/cost. Each is
-        (windows, channels)."""
-        k = np.maximum(windows[:, None] / self.span, 1)
-        t = t_quantile(0.5 / cost[:, None], self.dof)
-        reach = np.where(self.live, t, np.inf) * np.where(self.live, self.scale, 1.0) \
-            * np.sqrt(1 / k + 1 / self.neff)
-        return (np.minimum(self.low, self.centre - reach),
-                np.maximum(self.high, self.centre + reach))
 
 
 class Places:
@@ -215,127 +269,257 @@ class Places:
         return (self._distance(h) <= self.radius) & (self.w.leverage(h) <= self.lever)
 
 
-class Reference:
-    """One frozen definition of normal, from an even number of clean hours."""
+class Relations:
+    """One frozen definition of how the channels go together, from an even
+    number of clean hours."""
 
     def __init__(self, life: Hours, rows: int) -> None:
         n = self.n = len(life) // 2
         a, b = life[:n], life[n:2 * n]
         self.witnesses = (Witness(a, b, rows), Witness(b, a, rows))
         self.places = Places(a, b, self.witnesses[0], rows)
-        d = life.mean.shape[1]
-        self.gap = np.maximum(self.witnesses[0].span, self.witnesses[1].span)
-        self.windows = 2 ** np.arange(int(np.log2(max(1, n // 2))) + 1)
-        # One year of the budget covers every hour, channel and window length;
-        # 1/(i(i+1)) over window lengths sums to one.
-        i = np.arange(1, len(self.windows) + 1)
-        cost = HOURS_PER_YEAR * d * i * (i + 1) / ALPHA_PER_ASSET_YEAR
-        # Per witness: (lowest, highest), each (windows, channels).
-        self.limits = [m.limits(self.windows, cost) for m in self.witnesses]
+
+    def tracks(self, live: Hours) -> list[Track]:
+        normals = [w.normal for w in self.witnesses]
+        residuals = [w.residual(live) for w in self.witnesses]
+        known = self.places.familiar(live)
+        return [Track(FAULT, normals, residuals, known),
+                Track(CHANGED, normals, residuals, np.ones_like(known))]
 
     def smallest_visible(self) -> np.ndarray:
         """Smallest lasting change per channel, in its own units, that both
         witnesses can claim. Uses healthy data only."""
-        return np.max([np.maximum(hi - m.centre, m.centre - lo).min(axis=0) * m.sd
-                       for m, (lo, hi) in zip(self.witnesses, self.limits)], axis=0)
+        return np.max([np.maximum(w.normal.above, -w.normal.below).min(axis=0) * w.sd
+                       for w in self.witnesses], axis=0)
 
 
-def judge(ref: Reference, live: Hours, familiar: np.ndarray, kind: str) -> Finding | None:
-    """First finding in `live`, using only the hours marked familiar.
+class Levels:
+    """One frozen definition of where each channel usually is."""
 
-    Both witnesses must put the same channel outside its limits on the same
-    side; it must happen again a full correlation span later; and the average
-    over everything from the first time to the second must be outside too.
-    Normal hours in between are evidence against a fault: a fault persists, a
-    passing disturbance does not. Causal: a finding at hour h does not depend
-    on anything after h."""
-    if not len(live):
-        return None
-    r = [m.residual(live) for m in ref.witnesses]
-    best = None
-    for j in range(len(ref.gap)):
-        at = np.flatnonzero(familiar[:, j])
-        sums = [np.concatenate([[0.0], np.cumsum(q[at, j])]) for q in r]
+    def __init__(self, life: Hours, rows: int) -> None:
+        n = self.n = len(life) // 2
+        self.normals = Normal(life.mean[:n]), Normal(life.mean[n:2 * n])
 
-        def excess(start, stop, i, sign):
-            """Interval mean over its limit; above 1 is outside. The more
-            doubtful of the two witnesses decides."""
-            return np.minimum(*(
-                ((s[stop] - s[start]) / (stop - start) - m.centre[j])
-                / (lim[(1 + sign) // 2][i, j] - m.centre[j])
-                for s, m, lim in zip(sums, ref.witnesses, ref.limits)))
+    def tracks(self, live: Hours) -> list[Track]:
+        return [Track(OPERATION, self.normals, [live.mean] * 2,
+                      np.ones(live.mean.shape, dtype=bool))]
 
-        for i, w in enumerate(ref.windows):
-            if len(at) < w:
-                break
-            end = np.arange(w, len(at) + 1)
+
+# ------------------------------------------------------------------ evidence
+class Track:
+    """The evidence for one kind of claim: two independent residuals of the
+    same hours, and the hours in which they count."""
+
+    def __init__(self, kind, normals, residuals, counts) -> None:
+        self.kind, self.normals = kind, normals
+        self.gap = np.maximum(normals[0].span, normals[1].span)
+        self.windows = normals[0].windows
+        d = len(self.gap)
+        self.at = [np.flatnonzero(counts[:, j]) for j in range(d)]
+        self.sums = [[np.concatenate([[0.0], np.cumsum(r[at, j] - m.centre[j])])
+                      for r, m in zip(residuals, normals)]
+                     for j, at in enumerate(self.at)]
+
+    def excess(self, j, start, stop, i, sign):
+        """Interval mean over its limit; above 1 is outside. The more
+        doubtful of the two witnesses decides."""
+        return np.minimum(*(
+            (s[stop] - s[start]) / (stop - start)
+            / (m.above if sign > 0 else m.below)[i, j]
+            for s, m in zip(self.sums[j], self.normals)))
+
+    def size(self, length):
+        """Limits narrow with length; use the longest not above it."""
+        return np.minimum(np.log2(length).astype(int), len(self.windows) - 1)
+
+    def strange(self, n: int) -> np.ndarray:
+        """Hours that are outside the limits by themselves."""
+        out = np.zeros((n, len(self.at)), dtype=bool)
+        for j, at in enumerate(self.at):
+            end = np.arange(1, len(at) + 1)
             for sign in (1, -1):
-                hit = end[excess(end - w, end, i, sign) > 1]
+                out[at[self.excess(j, end - 1, end, 0, sign) > 1], j] = True
+        return out
+
+    def claim(self, j: int, begin: int) -> tuple | None:
+        """First claim on channel j using hours from position `begin` on.
+
+        Both witnesses must put the channel outside its limits on the same
+        side; it must happen again a full correlation span later; and
+        the average over everything from the first time to the second must be
+        outside too. Normal hours in between are evidence against a fault: a
+        fault persists, a passing disturbance does not. Causal."""
+        best = None
+        at = self.at[j]
+        first = int(np.searchsorted(at, begin))
+        for i, w in enumerate(self.windows):
+            end = np.arange(first + w, len(at) + 1)
+            if not end.size:
+                break
+            for sign in (1, -1):
+                hit = end[self.excess(j, end - w, end, i, sign) > 1]
                 if not hit.size:
                     continue
-                again = hit[hit >= hit[0] + w + ref.gap[j] - 1]
+                again = hit[hit >= hit[0] + w + self.gap[j] - 1]
                 take = 1
                 while again.size:  # causal order, in growing groups
                     stop, again = again[:take, None], again[take:]
                     start = hit[None, :] - w
-                    apart = start <= stop - 2 * w - ref.gap[j] + 1
+                    apart = start <= stop - 2 * w - self.gap[j] + 1
                     length = np.where(apart, stop - start, 1)
-                    # Limits narrow with length; use the longest not above it.
-                    size = np.minimum(np.log2(length).astype(int), len(ref.windows) - 1)
-                    size = np.where(apart, excess(stop - length, stop, size, sign), 0).max(axis=1)
+                    size = np.where(apart, self.excess(
+                        j, stop - length, stop, self.size(length), sign), 0)
                     if (size > 1).any():
-                        k = int(np.argmax(size > 1))
-                        # Several channels can break at once: name the strongest.
-                        claim = (int(at[stop[k, 0] - 1]), -size[k], j, sign, int(w))
-                        best = claim if best is None else min(best, claim)
+                        k = int(np.argmax((size > 1).any(axis=1)))
+                        onset = int(at[hit[np.argmax(size[k] > 1)] - w])
+                        new = (int(at[stop[k, 0] - 1]), -size[k].max(), sign, int(w), onset)
+                        best = new if best is None else min(best, new)
                         break
                     take *= 4
-    if best is None:
-        return None
-    h, _, j, sign, w = best
-    return Finding(int(live.index[h]), j, kind, sign, w)
+        return best
+
+    def follow(self, onset: int, claimed: int, j: int, sign: int, w: int):
+        """Exceedances from the claim on, and the position at which the
+        channel has been quiet for as long as it was disturbed."""
+        at = self.at[j]
+        end = np.arange(max(w, int(np.searchsorted(at, claimed)) + 1), len(at) + 1)
+        i = int(np.log2(w))
+        out = end[self.excess(j, end - w, end, i, sign) > 1]
+        quiet = np.maximum(out - np.searchsorted(at, onset), w + self.gap[j])
+        until = np.append(out[1:], len(at) + 1)
+        done = np.flatnonzero(out + quiet < until)
+        if done.size:
+            k = done[0]
+            return at[out[:k + 1] - 1], int(at[out[k] + quiet[k] - 1])
+        return at[out - 1], None
+
+
+def episodes(ref: Relations | Levels, live: Hours) -> tuple[list[Episode], np.ndarray]:
+    """Every episode of every channel after a reference was frozen, and the
+    hours per channel that healthy life cannot explain, whether or not they
+    lasted long enough to be claimed."""
+    out, strange = [], np.zeros(live.mean.shape, dtype=bool)
+    for track in ref.tracks(live):
+        if track.kind == OPERATION:  # one odd hour is enough to spoil a scale
+            strange |= track.strange(len(live))
+        for j in range(live.mean.shape[1]):
+            begin: int | None = 0
+            while begin is not None and (c := track.claim(j, begin)):
+                claimed, size, sign, w, onset = c
+                outside, released = track.follow(onset, claimed, j, sign, w)
+                finding = Finding(track.kind, j, sign, int(live.index[onset]),
+                                  int(live.index[claimed]), w)
+                out.append(Episode(finding, claimed, released, onset, outside, -size))
+                begin = None if released is None else released + 1
+    # Several channels can break at once: the strongest comes first.
+    return sorted(out, key=lambda e: (e.claimed, -e.size)), strange
+
+
+def report(seen: list[Episode]) -> list[Episode]:
+    """One finding per event. A channel whose change was already under way
+    when another channel of the same kind was claimed belongs to that claim."""
+    out: list[Episode] = []
+    for e in seen:
+        if not any(g.finding.kind == e.finding.kind and e.start <= g.claimed
+                   for g in out):
+            out.append(e)
+    return out
 
 
 class Detector:
-    """One asset. Feed hours in order, in any grouping."""
+    """One asset. Feed hours in order, in any grouping.
+
+    Relations and levels learn separately: an hour at an unusual load is
+    suspect as a level, yet it is just what the relations have to learn."""
 
     def __init__(self, rows_per_hour: int, first_reference_h: int = FIRST_REFERENCE_H,
                  reference_cap_h: int = REFERENCE_CAP_H) -> None:
-        self.rows, self.cap = rows_per_hour, reference_cap_h
-        self.life: Hours | None = None  # clean hours the next reference may use
-        self.live: Hours | None = None  # hours since the current one was frozen
-        self.ref: Reference | None = None
-        self.next_at = first_reference_h
-        self.said: set[str] = set()
+        self.watches = [Watch(kind, rows_per_hour, first_reference_h, reference_cap_h)
+                        for kind in (Relations, Levels)]
 
     def step(self, new: Hours) -> list[Finding]:
-        found: list[Finding] = []
+        return sorted((f for w in self.watches for f in w.step(new)), key=lambda f: f.hour)
+
+
+class Watch:
+    """Judges one definition of normal, and renews it from clean hours."""
+
+    def __init__(self, define: type[Relations] | type[Levels], rows_per_hour: int,
+                 first_reference_h: int, reference_cap_h: int) -> None:
+        self.define, self.rows, self.cap = define, rows_per_hour, reference_cap_h
+        self.life: Hours | None = None  # clean hours the next reference may use
+        self.live: Hours | None = None  # hours since the current one was frozen
+        self.ref: Relations | Levels | None = None
+        self.next_at = first_reference_h
+        self.told = 0  # positions in `live` already reported on
+
+    def step(self, new: Hours) -> list[Finding]:
         self.life = new[:0] if self.life is None else self.life
-        self.live = new[:0] if self.live is None else self.live
-        while len(new):
-            room = self.next_at - len(self.life) - len(self.live)
-            part, new = new[:room], new[room:]
-            self.live = self.live + part
-            if self.ref is not None:
-                found += self._judge()
-            if len(self.life) + len(self.live) >= self.next_at:
-                self._freeze()
-        return sorted(found, key=lambda f: f.hour)
+        self.live = new if self.live is None else self.live + new
+        out: list[Finding] = []
+        while True:
+            seen, strange = (episodes(self.ref, self.live) if self.ref and len(self.live)
+                             else ([], np.zeros(self.live.mean.shape, dtype=bool)))
+            stop, learn, moved = self._refresh_at(seen, strange)
+            end = len(self.live) if stop is None else stop + 1
+            out += [e.finding for e in report(seen) if self.told <= e.claimed < end]
+            self.told = end
+            if stop is None:
+                return out
+            clean = self.live[:end][learn]
+            self.life = (clean if moved else self.life + clean)[-self.cap:]
+            self.life = self.life[len(self.life) % 2:]
+            self.live = self.live[end:]
+            self.told = 0
+            self.ref = self.define(self.life, self.rows)
+            self.next_at = 2 * len(self.life)
 
-    def _judge(self) -> list[Finding]:
-        out = []
-        known = self.ref.places.familiar(self.live)
-        for kind, use in ((FAULT, known), (CHANGED, np.ones_like(known))):
-            if kind not in self.said:
-                f = judge(self.ref, self.live, use, kind)
-                if f:
-                    self.said.add(kind)
-                    out.append(f)
-        return out
-
-    def _freeze(self) -> None:
-        self.life = (self.life + self.live)[-self.cap:]
-        self.live = self.life[:0]
-        self.ref = Reference(self.life, self.rows)
-        self.next_at = 2 * len(self.life)
-        self.said = set()
+    def _refresh_at(self, seen: list[Episode],
+                    strange: np.ndarray) -> tuple[int | None, np.ndarray, bool]:
+        """Position after which to build the next reference, which live hours
+        it may learn, and whether normal has moved, so that the life before
+        them no longer counts. Only what was known at that moment counts."""
+        n, d = strange.shape
+        at = np.arange(n)
+        if not n:
+            return None, at, False
+        # When each hour is first known to be suspect, per channel.
+        known = np.where(strange, at[:, None], n)
+        busy = np.zeros((n, d), dtype=bool)
+        # Hours outside the limits, by themselves or as part of a window. Quiet
+        # hours inside an episode are suspect, but they do not argue for a new normal.
+        outside = np.zeros((n, d), dtype=int)
+        for e in seen:
+            if e.finding.kind == CHANGED:
+                continue  # an unknown place stays unknown until it is learned
+            j = e.finding.channel
+            busy[e.claimed:n if e.released is None else e.released + 1, j] = True
+            # An hour is suspect once an exceedance follows it.
+            span = at[e.start:e.outside[-1] + 1]
+            known[span, j] = np.minimum(
+                known[span, j], e.outside[np.searchsorted(e.outside, span)])
+            outside[e.outside, j] += np.minimum(
+                e.finding.window, np.diff(e.outside, prepend=e.start - 1))
+        outside = np.maximum(outside.cumsum(0), strange.cumsum(0))
+        # Strange hours that outnumber the life they were judged by are normal.
+        life = 2 * self.ref.n if self.ref else n + 1
+        normal = outside >= life
+        since = np.where(normal.any(axis=0), normal.argmax(axis=0), n)
+        # The set of accepted channels changes at most d times.
+        edges = np.unique(np.append(since[since < n], [0, n]))
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            moved = since <= lo
+            first = np.min(known[:, ~moved], axis=1, initial=n)
+            clean = at + 1 - np.bincount(first, minlength=n + 1)[:n].cumsum()
+            idle = ~busy[:, ~moved].any(axis=1)
+            begin = 0
+            enough = len(self.life) + clean >= self.next_at
+            if moved.any():  # old and new life together would excuse anything between
+                begin = int(np.argmax((known[:, moved] < n).any(axis=1)))
+                enough = clean - (at[begin] - np.count_nonzero(first[:begin] < n)) >= life
+            ready = np.flatnonzero((idle & enough)[lo:hi])
+            if ready.size:
+                stop = int(lo + ready[0])
+                learn = np.flatnonzero(first[:stop + 1] > stop)
+                return stop, learn[learn >= begin], bool(moved.any())
+        return None, at, False

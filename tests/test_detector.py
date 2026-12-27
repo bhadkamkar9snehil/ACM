@@ -8,7 +8,7 @@ import pytest
 from bench.cases import DEV_SEEDS, HOUR, make_case, suite
 from bench.methods import TwoWitness
 from bench.score import replay, summarize
-from detector import CHANGED, FAULT, Detector, Hours, Reference, t_quantile
+from detector import CHANGED, FAULT, OPERATION, Detector, Hours, Relations, t_quantile
 
 ROWS = 20
 
@@ -69,7 +69,7 @@ def test_units_and_column_order_do_not_matter():
 
 
 def test_a_channel_never_predicts_itself():
-    ref = Reference(Hours.of_rows(plant(48), ROWS), ROWS)
+    ref = Relations(Hours.of_rows(plant(48), ROWS), ROWS)
     x = plant(4, seed=9)
     y = x.copy()
     y[:, 3] += 100.0
@@ -79,7 +79,7 @@ def test_a_channel_never_predicts_itself():
 
 
 def test_a_channel_cannot_make_its_own_fault_unfamiliar():
-    ref = Reference(Hours.of_rows(plant(96), ROWS), ROWS)
+    ref = Relations(Hours.of_rows(plant(96), ROWS), ROWS)
     x = plant(200)[96 * ROWS:]
     y = x.copy()
     y[:, 1] += 40.0
@@ -109,7 +109,52 @@ def test_change_in_an_unknown_place_is_not_called_a_fault():
     not in proportion, so the relations look broken as well."""
     x = plant(150)
     x[100 * ROWS:] += np.array([200, 300, 480, -100, 720.0])
-    assert {f.kind for f in run(x)} == {CHANGED}
+    assert {f.kind for f in run(x)} == {CHANGED, OPERATION}
+
+
+def duty(hours: int, *spells: tuple[int, int]) -> np.ndarray:
+    """A compressor's day: channels follow the load, and in a spell the load
+    stays high. The relations hold throughout, as with a leak downstream."""
+    rng = np.random.default_rng(5)
+    load = np.repeat(0.1 + 0.02 * rng.standard_normal(hours), ROWS)
+    for a, b in spells:
+        load[a * ROWS:b * ROWS] = 1.0
+    x = load[:, None] * np.array([1.0, 5.0, -8.0])
+    return x + 0.01 * rng.standard_normal(x.shape)
+
+
+def test_a_leak_that_looks_like_demand_is_reported_as_operation():
+    found = run(duty(200, (150, 170)))
+    assert not [f for f in found if f.kind == FAULT]
+    assert [150 <= f.hour < 156 for f in found if f.kind == OPERATION] == [True]
+
+
+def test_an_unexplained_spell_is_not_learned():
+    """MetroPT-3, 2026-12-27: one 12-hour spell learned as normal hid every
+    later leak. The second spell must be reported as promptly as the first,
+    although references were renewed in between."""
+    found = [f.hour for f in run(duty(500, (150, 170), (400, 420))) if f.kind == OPERATION]
+    assert len(found) == 2 and 400 <= found[1] < 406
+
+
+def test_a_lasting_new_level_becomes_normal():
+    """Nobody confirms anything, so ACM must adapt by itself: reported once,
+    then learned, after which a change beyond it is reported again."""
+    x = duty(1000, (150, 1000))
+    x[900 * ROWS:] *= 3
+    hours = [f.hour for f in run(x) if f.kind == OPERATION]
+    assert len(hours) == 2 and hours[0] < 156 and 900 <= hours[1] < 950
+
+
+def test_clock_hours_skip_gaps_and_thin_hours():
+    t = np.arange(0, 6 * 3600, 60.0)
+    keep = (t < 3600) | (t >= 2 * 3600)  # hour 1 absent
+    keep &= ~((t >= 3 * 3600) & (t < 3 * 3600 + 2400))  # hour 3 a third full
+    x = np.column_stack([t, np.ones(len(t))])
+    x[4 * 60, 1] = np.nan  # one bad row leaves hour 4 usable
+    h, rows = Hours.of_times(t[keep], x[keep])
+    assert rows == 60 and h.index.tolist() == [0, 2, 4, 5]
+    assert h.mean[1, 0] == t[(t >= 7200) & (t < 10800)].mean()
 
 
 def test_missing_hours_dead_and_duplicate_channels():
@@ -124,7 +169,7 @@ def test_missing_hours_dead_and_duplicate_channels():
 
 def test_smallest_visible_change_shrinks_with_life_and_is_honest():
     x = plant(400)
-    limit = [Reference(Hours.of_rows(x[:n * ROWS], ROWS), ROWS).smallest_visible()[2]
+    limit = [Relations(Hours.of_rows(x[:n * ROWS], ROWS), ROWS).smallest_visible()[2]
              for n in (24, 96, 384)]
     assert max(limit[:2]) > limit[2]
     at = 100
