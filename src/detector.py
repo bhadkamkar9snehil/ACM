@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import lgamma, pi, sqrt
+from statistics import NormalDist
 
 import numpy as np
 
@@ -41,9 +42,6 @@ from constants import ALPHA_PER_ASSET_YEAR
 HOURS_PER_YEAR = 365.25 * 24
 FIRST_REFERENCE_H = 24
 """A day: the shortest life in which a daily cycle can be seen once."""
-REFERENCE_CAP_H = 1024
-"""Hours one reference covers. A memory limit; it also bounds how old the
-definition of normal can be (about 43 days)."""
 RIDGE_GRID = 10.0 ** np.arange(-7, 2)
 RESOLUTION = float(np.finfo(np.float32).eps)
 """Relative size below which a movement may be rounding: historians commonly
@@ -143,7 +141,8 @@ def t_quantile(p: np.ndarray, nu: np.ndarray) -> np.ndarray:
     """The t with P(T > t) = p; infinite where nu < 1 (too little evidence)."""
     p, nu = np.broadcast_arrays(np.asarray(p, float), np.asarray(nu, float))
     ok = nu >= 1
-    v, target = np.where(ok, nu, 1.0), np.log(p)
+    # Above 1000 the t is a normal within 1 %, and the quadrature underflows.
+    v, target = np.where(ok, np.minimum(nu, 1000.0), 1.0), np.log(p)
     # Newton on log t: the log tail is concave and nearly straight in it.
     u = np.ones(p.shape)
     for _ in range(50):
@@ -179,6 +178,13 @@ class Normal:
         self.neff = len(r) / self.span
         # Serial dependence and heavy tails both cost degrees of freedom.
         self.dof = 2 * self.neff / (kurtosis - 1) - 1
+        # How much life is worth remembering. With nu degrees of freedom the
+        # limit is wider than it would be with endless life by a share
+        # (z^2 + 1) / (4 nu), while the limit itself is only known to within
+        # 1 / sqrt(2 nu). Where the two meet, more life buys nothing.
+        z = -NormalDist().inv_cdf(ALPHA_PER_ASSET_YEAR / (4 * HOURS_PER_YEAR * r.shape[1]))
+        nu = (z * z + 1) ** 2 / 8
+        self.worth = np.where(self.live, (nu + 1) * (kurtosis - 1) / 2 * self.span, np.nan)
         self.low, self.high = r.min(axis=0), r.max(axis=0)
         self.windows = 2 ** np.arange(int(np.log2(max(1, len(r) // 2))) + 1)
         # One year of the budget covers every hour, channel and window length;
@@ -284,6 +290,14 @@ class Places:
                 & (others == 0))
 
 
+def memory(halves: tuple[Normal, Normal]) -> int:
+    """Hours of life worth remembering, for a typical channel. Not for the
+    neediest one: a switch that moves twice a year would ask for decades."""
+    need = np.array([h.worth for h in halves])
+    need = need[:, np.isfinite(need).any(axis=0)]
+    return 2 * int(np.ceil(np.median(np.nanmax(need, axis=0)))) if need.size else 0
+
+
 class Relations:
     """One frozen definition of how the channels go together, from an even
     number of clean hours."""
@@ -293,6 +307,7 @@ class Relations:
         a, b = life[:n], life[n:2 * n]
         self.witnesses = (Witness(a, b, rows), Witness(b, a, rows))
         self.places = Places(a, b, self.witnesses[0], rows)
+        self.memory = memory(tuple(w.normal for w in self.witnesses))
 
     def tracks(self, live: Hours) -> list[Track]:
         normals = [w.normal for w in self.witnesses]
@@ -316,6 +331,7 @@ class Levels:
         self.normals = tuple(
             Normal(part, RESOLUTION * np.abs(part).max(axis=0))
             for part in (life.mean[:n], life.mean[n:2 * n]))
+        self.memory = memory(self.normals)
 
     def tracks(self, live: Hours) -> list[Track]:
         return [Track(OPERATION, self.normals, [live.mean] * 2,
@@ -451,8 +467,9 @@ class Detector:
     suspect as a level, yet it is just what the relations have to learn."""
 
     def __init__(self, rows_per_hour: int, first_reference_h: int = FIRST_REFERENCE_H,
-                 reference_cap_h: int = REFERENCE_CAP_H) -> None:
-        self.watches = [Watch(kind, rows_per_hour, first_reference_h, reference_cap_h)
+                 memory_scale: float = 1.0) -> None:
+        """memory_scale is for sensitivity audits only."""
+        self.watches = [Watch(kind, rows_per_hour, first_reference_h, memory_scale)
                         for kind in (Relations, Levels)]
 
     def step(self, new: Hours) -> list[Finding]:
@@ -463,8 +480,9 @@ class Watch:
     """Judges one definition of normal, and renews it from clean hours."""
 
     def __init__(self, define: type[Relations] | type[Levels], rows_per_hour: int,
-                 first_reference_h: int, reference_cap_h: int) -> None:
-        self.define, self.rows, self.cap = define, rows_per_hour, reference_cap_h
+                 first_reference_h: int, memory_scale: float) -> None:
+        self.define, self.rows, self.scale = define, rows_per_hour, memory_scale
+        self.first = first_reference_h
         self.life: Hours | None = None  # clean hours the next reference may use
         self.live: Hours | None = None  # hours since the current one was frozen
         self.ref: Relations | Levels | None = None
@@ -485,12 +503,21 @@ class Watch:
             if stop is None:
                 return out
             clean = self.live[:end][learn]
-            self.life = (clean if moved else self.life + clean)[-self.cap:]
-            self.life = self.life[len(self.life) % 2:]
+            self.life = clean if moved else self.life + clean
             self.live = self.live[end:]
             self.told = 0
-            self.ref = self.define(self.life, self.rows)
+            self.ref = self._define()
             self.next_at = 2 * len(self.life)
+
+    def _define(self) -> Relations | Levels:
+        """A new reference from as much recent life as is worth remembering."""
+        self.life = self.life[len(self.life) % 2:]
+        ref = self.define(self.life, self.rows)
+        keep = max(self.first, int(self.scale * ref.memory / 2) * 2)
+        if keep >= len(self.life):
+            return ref
+        self.life = self.life[-keep:]
+        return self.define(self.life, self.rows)
 
     def _refresh_at(self, seen: list[Episode],
                     strange: np.ndarray) -> tuple[int | None, np.ndarray, bool]:

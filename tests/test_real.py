@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from evidence.real import SOURCES, against_chance, alarm_events, run
+from evidence.real import SOURCES, against_chance, alarm_events, plain_alarm, run
 
 
 def test_a_method_that_always_alarms_gets_no_credit():
@@ -35,3 +35,11 @@ def test_the_alarm_state_never_reaches_the_detector(tmp_path):
     out = run("aventa", path)
     assert out["channels"] == 2 and out["any"]["events"] == 1 and out["findings"] == []
     assert set(SOURCES["aventa"].leave_out) == {"StatusAnlage", "MaxWindHeute"}
+
+
+def test_plain_alarm_fires_on_a_step_and_not_before():
+    x = np.random.default_rng(1).uniform(-1, 1, (600, 2))
+    hour = np.arange(600)
+    assert plain_alarm(hour, x, 1)[0].size == 0
+    x[400:, 1] += 20
+    assert plain_alarm(hour, x, 1)[0].tolist() == [400]

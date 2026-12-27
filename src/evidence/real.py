@@ -26,7 +26,8 @@ from zipfile import ZipFile
 import numpy as np
 import polars as pl
 
-from detector import (CHANGED, FAULT, FIRST_REFERENCE_H, OPERATION, REFERENCE_CAP_H,
+from bench.methods import RunningZ
+from detector import (CHANGED, FAULT, FIRST_REFERENCE_H, HOURS_PER_YEAR, OPERATION,
                       Detector, Finding, Hours)
 
 CHUNK_H = 512  # hours per step; the findings do not depend on it
@@ -122,6 +123,21 @@ def replay(hours: Hours, rows: int, **constants) -> list[Finding]:
     return [f for s in range(0, len(hours), CHUNK_H) for f in d.step(hours[s:s + CHUNK_H])]
 
 
+def plain_alarm(hour: np.ndarray, x: np.ndarray, rows: int) -> tuple[np.ndarray, float]:
+    """The bench's plain baseline on real rows: every channel against its own
+    running mean and spread, with ACM's yearly budget; an alarm closes after a
+    quiet day. Returns the hour of each alarm and the share of hours in alarm."""
+    z = RunningZ(quiet_rows_to_close=24 * rows)
+    z.rows_per_year = HOURS_PER_YEAR * rows
+    z.start(tuple(map(str, range(x.shape[1]))), None)
+    edge = np.append(np.flatnonzero(np.diff(hour, prepend=hour[0] - 1)), len(hour))
+    out, opened = [], 0
+    for a, b in zip(edge[:-1], edge[1:]):
+        out += [hour[adv.row] for adv in z.step(int(a), None, x[a:b].astype(float))]
+        opened += z.open
+    return np.array(out, dtype=int), opened / (len(edge) - 1)
+
+
 def other_units(hours: Hours, seed: int = 0) -> Hours:
     """The same asset recorded in other units with other zero points."""
     rng = np.random.default_rng(seed)
@@ -141,8 +157,8 @@ def audit(hours: Hours, rows: int, events: np.ndarray) -> dict:
             ("other units", other_units(hours), {}),
             ("first reference halved", hours, {"first_reference_h": FIRST_REFERENCE_H // 2}),
             ("first reference doubled", hours, {"first_reference_h": FIRST_REFERENCE_H * 2}),
-            ("reference cap halved", hours, {"reference_cap_h": REFERENCE_CAP_H // 2}),
-            ("reference cap doubled", hours, {"reference_cap_h": REFERENCE_CAP_H * 2})):
+            ("memory halved", hours, {"memory_scale": 0.5}),
+            ("memory doubled", hours, {"memory_scale": 2.0})):
         found = replay(h, rows, **constants)
         out[label] = {kind: against_chance(np.searchsorted(
             hours.index, [f.hour for f in found if kind in (f.kind, "any")]), events)
@@ -167,6 +183,11 @@ def run(name: str, path: Path, audited: bool = False) -> dict:
     out["findings"] = [
         {"from": str(np.datetime64(f.start, "h")), "claimed": str(np.datetime64(f.hour, "h")),
          "kind": f.kind, "channel": names[f.channel], "sign": f.sign} for f in found]
+    for label, (at, share) in {
+            "plain alarm, raw rows": plain_alarm(seconds // 3600, x, rows),
+            "plain alarm, hourly means": plain_alarm(hours.index, hours.mean, 1)}.items():
+        at = np.searchsorted(hours.index, at).clip(max=len(hours) - 1)
+        out[label] = {**against_chance(at, events), "share_of_hours_in_alarm": round(share, 2)}
     if audited:
         out["audit"] = audit(hours, rows, events)
     return out

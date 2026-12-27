@@ -8,7 +8,7 @@ import pytest
 from bench.cases import DEV_SEEDS, HOUR, make_case, suite
 from bench.methods import TwoWitness
 from bench.score import replay, summarize
-from detector import CHANGED, FAULT, OPERATION, Detector, Hours, Relations, t_quantile
+from detector import CHANGED, FAULT, OPERATION, Detector, Hours, Levels, Relations, t_quantile
 
 ROWS = 20
 
@@ -208,3 +208,27 @@ def test_findings_do_not_depend_on_units_offset_or_column_order():
         y = x[:, order] * 10 ** rng.uniform(-4, 4, d)
         y = y + y.std(axis=0) * rng.uniform(-50, 50, d)
         assert {(f.kind, f.hour, int(order[f.channel])) for f in run(y)} == want
+
+
+def test_limits_stay_finite_with_a_long_life():
+    """A year of hours once underflowed to not-a-number, which no comparison
+    exceeds: ACM would have gone blind without a sign."""
+    t = t_quantile(1e-7, np.array([500.0, 5000.0, 1e6]))
+    assert np.isfinite(t).all() and np.all(np.diff(t) <= 0) and abs(t[-1] / 5.2 - 1) < 0.02
+
+
+def test_memory_follows_the_rhythm_of_the_asset():
+    """Four times slower is worth about four times the life, and changing the
+    units is worth nothing."""
+    rng = np.random.default_rng(0)
+    fast = rng.standard_normal((3000, 3))
+    for k in range(1, len(fast)):
+        fast[k] += 0.6 * fast[k - 1]
+    hours = lambda m: Hours(np.arange(len(m)), m, np.zeros((len(m), 3, 3)))
+    quick = Levels(hours(fast), ROWS).memory
+    slow = Levels(hours(np.repeat(fast, 4, axis=0)), ROWS).memory
+    assert 2.5 < slow / quick < 6
+    assert Levels(hours(1e4 * fast + 7), ROWS).memory == quick
+    life = Detector(ROWS)
+    life.step(hours(fast))
+    assert len(life.watches[1].life) <= 2 * quick

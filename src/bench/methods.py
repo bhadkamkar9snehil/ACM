@@ -46,6 +46,7 @@ class RunningZ(Method):
     budget evenly over rows and channels. Nothing else is modelled."""
 
     name = "running-z"
+    rows_per_year = ROWS_PER_YEAR
     constants = {"quiet_rows_to_close": 1440.0}
 
     def __init__(self, **overrides: float) -> None:
@@ -57,7 +58,7 @@ class RunningZ(Method):
         self.n = np.zeros(d)
         self.s1 = np.zeros(d)
         self.s2 = np.zeros(d)
-        p = ALPHA_PER_ASSET_YEAR / (ROWS_PER_YEAR * d)
+        p = ALPHA_PER_ASSET_YEAR / (self.rows_per_year * d)
         self.thr = NormalDist().inv_cdf(1 - p / 2)
         self.open = False
         self.quiet = 0
@@ -212,7 +213,7 @@ class TwoWitness(Method):
     # Findings do not depend on how hours are grouped (pinned by a test),
     # so hours are handed over in long runs.
     chunk_rows = 1024 * rows_per_hour
-    constants = {"first_reference_h": 24, "reference_cap_h": 1024}
+    constants = {"first_reference_h": 24, "memory_scale": 1.0}
 
     def __init__(self, **overrides: float) -> None:
         self.overrides = {k: int(v) for k, v in overrides.items()}

@@ -553,3 +553,66 @@ Run with `python -m evidence.real NAME FILE --audit`.
 - **Development data from now on:** MetroPT2 and Aventa too, because their
   results are known. Only the sealed sets can judge.
 - **Missing:** a plain baseline has not been run on the raw data (rule 5).
+
+### 12.2 Memory derived, baseline run (2026-12-27, #150)
+
+This replaces the Aventa and MetroPT-3 numbers of 12 and 12.1, and the
+1024-hour reference cap wherever this document still mentions it.
+
+**The rule.** With nu degrees of freedom an alarm limit is wider than with
+endless life by the share (z^2 + 1) / (4 nu), and the limit itself is known only
+to within 1 / sqrt(2 nu). Where the two meet, nu = (z^2 + 1)^2 / 8, more life
+buys nothing. z comes from the false-advisory budget; the channel's correlation
+span and tail weight turn nu into hours. A reference keeps what its median
+channel needs. The neediest channel is not used: a rare switch asks for decades.
+It gives about 200 hours for the simulated batch process and 4000 or more for
+the heat exchanger. The constant is gone.
+
+Chosen on simulated machines a year old, 16 cases per kind (seeds 20000-20001),
+confirmed on 24 new ones per kind (seeds 20002-20004). "Swap" is a sensor
+replaced on day 120; every life has an event on day 365.
+
+| New seeds | Machine fault found | Sensor fault found | False faults, no swap | False faults after swap | Change notices, swap lives |
+|---|---|---|---|---|---|
+| 1024 h | 23 of 24 | 13 of 24 | 0 | 9 | 47 |
+| Derived | 23 of 24 | 12 of 24 | 0 | 2 | 18 |
+
+On the choosing seeds the derived memory was not better everywhere: machine
+faults 14 against 16 of 16, sensor faults 9 against 10, false faults 5 against
+3. Halving or doubling it changed detection by at most one case and false faults
+not at all. Cost rises from 0.7 to 1.6 seconds per asset-year.
+
+Tried and not taken: remember everything (same detection, 126 change notices
+against 47 after a swap); drop older life that recent life contradicts (no better
+than remembering everything); relearn as soon as an unfamiliar place is reported
+(learns the fault: 5 of 8 fault claims instead of 8); relearn when it is left
+(no gain).
+
+**Raw data.** The plain alarm is each channel against its own running mean and
+spread with the same yearly budget, closing after a quiet day.
+
+| Data | Method | Notices | Inside an event (chance) | Events found (chance) |
+|---|---|---|---|---|
+| MetroPT2 | ACM | 3 | 3 (0.18) | 2 of 2 (0.12) |
+| | plain, raw rows | 1, never closed | 0 (0.06) | 0 of 2 |
+| | plain, hourly means | 12 | 0 (0.70) | 0 of 2 |
+| MetroPT-3 | ACM | 23 | 4 (0.99) | 3 of 4 (0.79) |
+| | plain, raw rows | 1, never closed | 0 (0.04) | 0 of 4 |
+| | plain, hourly means | 34 | 0 (1.46) | 0 of 4 |
+| Aventa | ACM, all notices | 14 | 12 (4.83), p 0.09 | 6 of 112 (3.3) |
+| | ACM, faults only | 3 | 3 (1.03), p 0.23 | 2 of 112 (0.8) |
+| | plain, both forms | 1, never closed | 1 (0.34) | 1 of 112 |
+
+- **The turbine is no longer evidence for ACM.** The 12 of 13 fault claims
+  reported in section 12 depended on the 1024-hour cap. With the derived memory
+  there are 3, and nothing on the turbine beats chance at the 5 % level. The
+  cap is not brought back: that would fit ACM to the turbine.
+- On all three machines the derived memory exceeds the clean life on record, so
+  ACM remembers everything there. Halving or doubling it changes nothing on
+  these data because it never binds; only the simulated lives test the rule.
+- The plain alarm is simple and weak: on raw rows it opens within the first days
+  and never closes. Beating it on two compressors of one kind is a low bar. The
+  production build (`current-tier0`) has not been run on these data.
+
+A numeric defect was fixed on the way: with several thousand independent hours
+the limit became not-a-number and ACM would have gone silent.
