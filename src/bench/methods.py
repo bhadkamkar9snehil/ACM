@@ -202,4 +202,34 @@ class Paired(Method):
         return [Advisory(row0 + len(x) - 1, None, (self.columns[j],))]
 
 
-METHODS = {m.name: m for m in (RunningZ, CurrentBuild, Online, Paired)}
+class TwoWitness(Method):
+    """src/detector.py: the method of docs/acm-solution-design.md. A fault
+    claim is unclassified; a change in an unfamiliar place is unresolved."""
+
+    name = "witness"
+    rows_per_hour = 60
+    # Findings do not depend on how hours are grouped (pinned by a test),
+    # so hours are handed over in long runs.
+    chunk_rows = 1024 * rows_per_hour
+    constants = {"first_reference_h": 24, "reference_cap_h": 1024}
+
+    def __init__(self, **overrides: float) -> None:
+        self.overrides = {k: int(v) for k, v in overrides.items()}
+
+    def start(self, columns, workdir) -> None:
+        from detector import Detector
+
+        self.columns = columns
+        self.detector = Detector(self.rows_per_hour, **self.overrides)
+
+    def step(self, row0, ts, x):
+        from detector import FAULT, Hours
+        from online import UNRESOLVED
+
+        n = self.rows_per_hour
+        found = self.detector.step(Hours.of_rows(x, n, row0 // n))
+        return [Advisory((f.hour + 1) * n - 1, None if f.kind == FAULT else UNRESOLVED,
+                         (self.columns[f.channel],)) for f in found]
+
+
+METHODS = {m.name: m for m in (RunningZ, CurrentBuild, Online, Paired, TwoWitness)}

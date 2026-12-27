@@ -53,7 +53,8 @@ newer main history. Historical lab user docs are in `docs/archive/lab-docs/`.
 
 ```
 uv sync                      install (drops torch, see below)
-uv run pytest tests          full suite: the merge gate
+uv run pytest tests          full suite: the merge gate (one process per core,
+                             under a minute on 4 cores; keep it so)
 uv run python -m service start the service
 uv pip install torch --index-url https://download.pytorch.org/whl/cu126
 ```

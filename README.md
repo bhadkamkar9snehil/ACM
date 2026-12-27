@@ -130,7 +130,11 @@ uv run python -m bench.run --methods online --split dev --sensitivity
 ```
 
 Methods: `running-z` (plain baseline), `current-tier0` (the build's
-runtime path) and `online` (`src/online.py`, the design being built).
+runtime path), `online` (`src/online.py`), `paired`, and `witness`
+(`src/detector.py`, the design being built). Cases run on one process per
+core (`--workers`). `--controls FIRST COUNT` sets the seeds of the healthy
+lives, `--changes-only` leaves out the data-fault cases, and `--quiet`
+prints the summary only.
 `--split judge` runs asset types that are never looked at while a
 method is developed; use it only at a gate. `--sensitivity` reruns a
 method with each structural constant halved and doubled. Options:
@@ -181,8 +185,8 @@ active source tree or CI surface.
 
 ## Current evidence
 
-The service uses the calibrated production monitor. The online and paired
-methods run only in the replay harness. The paired method flags sustained
+The service uses the calibrated production monitor. The online, paired and
+witness methods run only in the replay harness. The paired method flags sustained
 changes without assigning a physical cause. Compare the methods with
 
 ```bash

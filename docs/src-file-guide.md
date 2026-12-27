@@ -116,6 +116,9 @@ negative control proving why the conditional scorer is required.
   channel from the others, familiarity, rank-based evidence over
   block scales, episodes with sensor isolation, delayed learning. Not
   yet wired into `runtime.py`.
+- `detector.py` - the method of `acm-solution-design.md`: two models from
+  separate halves of life, familiar places, evidence that recurs and
+  persists. Bench only until its learning rule is finished.
 - `bench/` - cold-start replay harness: cases, methods, scoring, CLI.
 
 ## Tests

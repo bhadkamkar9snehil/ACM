@@ -22,6 +22,7 @@ dev = [
     "pytest>=8.0",
     "hypothesis>=6.100",
     "httpx>=0.28.1",
+    "pytest-xdist>=3.6",
 ]
 tier2 = [
     "torch>=2.12.1",
@@ -43,7 +44,8 @@ testpaths = ["tests"]
 # --basetemp: the default user temp dir on the dev box has broken ACLs
 # (stale pytest-of-Admin, undeletable); a repo-local basetemp avoids it
 # everywhere and is gitignored.
-addopts = "-q --basetemp=.pytest_tmp"
+# -n auto: one process per core (use -n0 to debug a single test).
+addopts = "-q --basetemp=.pytest_tmp -n auto --dist worksteal"
 markers = [
     "statistical: statistical-acceptance lane (immune harness, conformance gates)",
 ]

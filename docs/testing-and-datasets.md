@@ -164,8 +164,19 @@ faults and sensor isolation, which the pre-aggregated CARE data cannot.
   Judging types are run only at a gate. All five are written by the
   same hand as the methods, so they are weaker evidence than real
   labelled raw data, which the harness does not have yet.
+- Held-out types (controlled fan, chiller, gearbox) are the newest. Once a
+  method has been changed because of one, treat it as a development type.
 - `bench/methods.py`: the plain baseline, the current build through
-  its runtime, and the online monitor.
+  its runtime, the online monitor, `paired`, and `witness`
+  (`src/detector.py`, the method of `acm-solution-design.md`).
+- Cases are built and replayed on one process per core. The gate run is
+
+  ```bash
+  uv run python -m bench.run --methods witness --split all --types pump motor batch compressor exchanger --seeds 14000 14001 14002 14003 --controls 14100 100 --changes-only --quiet
+  uv run python -m bench.run --methods witness --split held-out --seeds 16000 16001 16002 16003 --controls 16100 100 --changes-only --quiet
+  ```
+
+  900 cases take about 26 seconds on 4 cores. Use new seeds for a new claim.
 - `bench/score.py` measures false advisories per asset-year only on
   dedicated healthy lives, deduplicated by case name. It reports stray
   advisories on event cases separately. Those cases share healthy prefixes.

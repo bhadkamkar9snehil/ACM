@@ -1,7 +1,10 @@
 # ACM solution design and plan
 
-Written 2026-12-26. This is a proposal backed by measurements. Nothing in
-it is built into the product. Where it conflicts with `acm-design.md`
+Written 2026-12-26, updated 2026-12-27. Steps 1 to 3 of the plan are done:
+the method is one tested module, `src/detector.py`, and passes gate G on
+five known and three held-out simulated asset types. **Section 10 has the
+current results and replaces the numbers in sections 1 and 5.** It runs in
+the bench only; the service does not use it yet. Where it conflicts with `acm-design.md`
 parts 4, 7, 8 and "Next change to the design", this document is the newer
 view. The goal and constraints in `acm-goals-and-routes.md` are unchanged.
 
@@ -27,7 +30,8 @@ these hold:
    advisory budget;
 3. the asset is in an operating place it already knows, where "place" is
    defined without the judged channel;
-4. the error is seen again at least one correlation time later.
+4. the error is seen again at least one correlation time later, and the
+   average over everything in between is outside the limits too.
 
 If the relations change in a place ACM does not know, it says "changed,
 not familiar" and claims no fault.
@@ -276,14 +280,15 @@ channels are context and are not judged.
 
 ### 6.4 Evidence
 
-- Unit: the median residual of one hour. Windows of 1, 2, 4, ... hours up
+- Unit: the mean residual of one hour. Windows of 1, 2, 4, ... hours up
   to half the reference.
 - Tail probability from section 4, multiplied by hours per year,
   channels, and i(i+1) for the i-th window length. This spends the budget
   of one false advisory per asset-year across every look.
 - A and B must agree in sign, and the *less* convinced of the two counts.
-- Recurrence: a second exceedance of the same channel and sign, at least
-  one correlation span later.
+- Recurrence and persistence: a second exceedance of the same channel and
+  sign, at least one correlation span later, with the average over the
+  whole interval also outside. Normal hours in between count against a fault.
 - Rank evidence (`paired`) runs beside it as the conservative check.
 - Nothing accumulates negative credit, so long health does not delay
   detection.
@@ -362,9 +367,9 @@ reported.
 
 | Step | Work | Done when |
 |---|---|---|
-| 1. Make it real code | Port the candidate to `src/bench` as one method with tests: the law (changing any later or suspect row cannot change a verdict), restart equality, NaN handling | Reproduces the last frozen table; law test passes |
-| 2. Fix the pump | Test the motion explanation first: are the false hours the transition hours? If yes, add motion to place. If no, find the cause before changing anything | Gate G on all five types with new seeds; cost per row recorded |
-| 3. Unseen synthetic types | At least three generators written before the method is run on them: closed-loop controlled, slow seasonal, few-channel (3 or fewer) | Gate G, method unchanged |
+| 1. Make it real code (**done**) | Port the candidate to `src/bench` as one method with tests: the law (changing any later or suspect row cannot change a verdict), restart equality, NaN handling | Reproduces the last frozen table; law test passes |
+| 2. Fix the pump (**done**) | Test the motion explanation first: are the false hours the transition hours? If yes, add motion to place. If no, find the cause before changing anything | Gate G on all five types with new seeds; cost per row recorded |
+| 3. Unseen synthetic types (**done**) | At least three generators written before the method is run on them: closed-loop controlled, slow seasonal, few-channel (3 or fewer) | Gate G, method unchanged |
 | 4. Real data | MetroPT-3 and SKAB as development. Then one raw labelled set not opened until the method is frozen | False rate within budget on healthy periods; some reported failures found; every miss explained |
 | 5. Generations and slow wear | Section 6.6, old-against-new comparison, self-audit | Slow ramps over 60 to 180 days found; no fault learned as normal; budget still held |
 | 6. Episodes and advisories | Section 6.5 and 6.7 with grouped notices | Sensor and machine told apart; episodes close unaided; notices under one a week per asset |
@@ -404,5 +409,80 @@ Steps 1 to 5 need none of these.
   predict one from the rest. Step 3 tests this.
 - A young asset with a fault from t=0 looks normal to itself. Nothing in
   this design fixes that.
+
+## 10. Results of steps 1 to 3 (2026-12-27)
+
+All runs used seeds not used before for that method version. "Upper limit"
+is the one-sided 95% Poisson limit on false fault advisories per asset-year;
+the budget is 1.
+
+| Asset types | Healthy asset-years per type | False advisories | Worst type, upper limit | Machine found, by age | Sensor found, by age | Normal change called a fault |
+|---|---|---|---|---|---|---|
+| Five known types | 16.4 | 6 (pump 5, motor 1) | pump, 0.64 | 2/17/21/35 of 40 | 0/7/15/18 of 40 | 5 of 80 |
+| `paired`, same event cases | 3.3 | 3 (pump 2, exchanger 1) | not established | 0/2/19/31 | 0/3/12/18 | 0 of 80 |
+| Three held-out types | 16.4 | 6 (gearbox 5, fan 1) | gearbox, 0.64 | 0/1/10/22 of 24 | 0/5/8/14 of 24 | 0 of 48 |
+| `paired`, same event cases | 3.3 | 0 | not established | 0/2/4/13 | 0/4/2/11 | 0 of 48 |
+
+Ages at onset are 6 hours, 3 days, 14 days and 45 days. The held-out types
+are a fan under flow control, a chiller with weather and a long trend, and a
+three-channel gearbox with an unmeasured load. They were written before the
+method was run on them, and nothing was changed afterwards.
+
+**What fixed the pump.** Hours in which the speed was changing were 4% of
+pump life and 67% of the exceedances. The rest was a slow bearing warming up
+after a start. Both are brief, with normal hours between them, and the
+recurrence rule ignored those normal hours. Requiring the change to persist
+across the interval took the pump from 6 to 2 in a development run while
+machine detections went from 38 to 37 of 80. These were tried and rejected:
+
+| Idea | Result (development seeds) |
+|---|---|
+| Separate limits for settled and unsettled hours | pump 14 to 5, but motor 0 to 7 |
+| Local correction from similar past hours | pump 6 to 6, batch 0 to 4 |
+| Error scale that widens with unfamiliarity | pump 6 to 12 |
+| Smoothed past values as inputs | 14 false against 6, fewer detections |
+
+**Constants.** Halving and doubling the first reference (24 h) and the
+reference cap (1,024 h) left false advisories at 3 in 32.9 asset-years and
+machine detections at 35 to 37 of 80. The grid of ridge strengths and the
+two-half split were not varied.
+
+**Cost.** About 1 microsecond per row, against about 500 for the online
+monitor and 6 to 9 for `paired`, because everything is computed from hourly
+means and covariances. Memory does not grow with the sampling rate.
+
+**Still wrong or missing.**
+
+- A finding does not stop the next reference from learning the hours it
+  covers. The third part of the law waits for step 5. Until then the method
+  must not run unattended.
+- Nothing useful is found in the first day, and little in the first week on
+  the held-out types. The fan needs weeks, because its dampers are not
+  measured.
+- Ten of the 12 false advisories fall in an asset's first week. The budget
+  holds as a yearly average, but a new asset is more likely to raise one.
+  Their individual causes were not examined; in earlier runs they were the
+  first warm-ups of a slow bearing.
+- About three "changed, not familiar" notices a year per asset on the known
+  types. They need grouping before an operator sees them (step 6).
+- Notices do not name the channel reliably, because a broken channel also
+  disturbs the predictions of its neighbours.
+- An hour with any missing value is skipped whole. Intake must drop a dead
+  channel instead (step 6).
+- No real labelled data has been judged. This is step 4 and it is next. It
+  needs the UCI (MetroPT-3) and Zenodo (CARE) hosts.
+
+## 11. Design choices made while building, and the alternatives
+
+| Choice | Alternatives considered | Reason |
+|---|---|---|
+| Hourly means and covariances | raw rows with hourly medians; numba or GPU | Same detection, far less work in bench and product |
+| Persistence across the interval | CUSUM with chosen k and h; settled-hours limits; local correction; memory inputs | The only one that fixed the pump without new false alarms or a tuned number |
+| Name the strongest channel | first channel; list all | First channel depended on column order |
+| Own t quantile | add scipy | Fifteen lines, checked against scipy, no new product dependency |
+| `pytest-xdist` by default | skip or shrink slow tests | No test weakened |
+| Bench builds cases in workers | cache cases on disk | Saves about a second; a stale cache would cost far more |
+| New held-out types | reuse compressor and exchanger | Those have been seen many times |
+| Keep `paired` and `online.py` for now | delete at once | `paired` is the baseline; `online.py` holds the data-fault checks step 6 needs |
 
 Scripts and tallies: `archive/experiments-2026-12-26/`.

@@ -4,10 +4,13 @@ Every case is one asset's life from its first sample. A case is either
 healthy for its whole length or carries exactly one event, so a result
 never depends on how two events interact.
 
-Asset types are split in two groups and the split is the point:
+Asset types are split in three groups and the split is the point:
 - DEV types may be looked at while a method is being built;
 - JUDGE types are run only at a gate, and a claim that a method works
   is made only from them (rules of evidence, goals document section 10).
+  They have been seen many times since; new claims need newer types;
+- HELD-OUT types are the newest, written before any method met them. Once
+  a method has been changed because of one, it is a DEV type.
 The two groups also use disjoint seed ranges.
 
 A generator is told nothing a real deployment would not provide. It
@@ -26,6 +29,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+import polars as pl
 
 CADENCE_S = 60.0
 DAY = int(86400 / CADENCE_S)
@@ -57,7 +61,7 @@ class Event:
 class Case:
     name: str
     asset_type: str
-    split: str  # "dev" or "judge"
+    split: str  # "dev", "judge" or "held-out"
     seed: int
     columns: tuple[str, ...]
     x: np.ndarray  # (n, d), NaN = missing
@@ -76,13 +80,8 @@ class Case:
 
 
 def _lag(x: np.ndarray, tau: float) -> np.ndarray:
-    out = np.empty(x.size)
-    acc = float(x[0])
-    a = 1.0 / tau
-    for i in range(x.size):
-        acc += a * (x[i] - acc)
-        out[i] = acc
-    return out
+    """First-order lag: y += (x - y) / tau, from y = x[0]."""
+    return pl.Series(x).ewm_mean(alpha=1.0 / tau, adjust=False).to_numpy()
 
 
 def _ambient(n: int, rng, base: float) -> np.ndarray:
@@ -240,9 +239,72 @@ def exchanger(n, rng, wear, novel):
     ])
 
 
+# ------------------------------------------------------- held-out types
+# Written on 2026-12-27, before any method was run on them, each to break an
+# assumption the five types above share.
+def controlled_fan(n, rng, wear, novel):
+    """A controller holds flow at its setpoint, so wear never shows in the
+    flow. It shows only as more speed and power for the same flow."""
+    setpoint = _levels(n, rng, [50.0, 70.0, 85.0, 100.0], [0.2, 0.3, 0.3, 0.2], 200, 1500)
+    setpoint = np.where(novel, 118.0, setpoint)
+    flow = _lag(setpoint, 6.0)
+    duct = 1 + _lag(rng.normal(0, 1.2, n), 500.0)  # damper positions, not measured
+    speed = _lag(9.0 * flow * np.sqrt(np.clip(duct, 0.5, 1.5)) * (1 + 0.25 * wear), 4.0)
+    head = 6e-5 * speed**2 * (1 - 0.2 * wear)
+    power = 4e-8 * speed**3 * (1 + 0.3 * wear)
+    amb = _ambient(n, rng, 21.0)
+    return _assemble(rng, n, [
+        ("flow_setpoint", setpoint, 0.0),
+        ("flow", flow, 0.6),
+        ("speed", speed, 2.0),
+        ("static_pressure", head, 0.3),
+        ("power", power, 0.25),
+        ("motor_temp", amb + _lag(1.1 * power, 90.0), 0.3),
+        ("ambient", amb, 0.2),
+    ])
+
+
+def chiller(n, rng, wear, novel):
+    """Load follows the weather and a trend that lasts longer than any
+    history here, so the asset is always slightly past where it has been."""
+    t = np.arange(n) / DAY
+    amb = (14 + 0.12 * t + 7 * np.sin(2 * np.pi * (t + rng.uniform()))
+           + _lag(rng.normal(0, 30, n), 1500.0))
+    people = np.where((t % 1 > 0.3) & (t % 1 < 0.75) & (t % 7 < 5), 1.0, 0.25)
+    load = np.clip(0.012 * (amb - 5) + 0.35 * _lag(people, 45.0), 0.05, None)
+    load = _lag(np.where(novel, load + 0.6, load), 10.0)
+    lift = 25 + 0.7 * (amb - 14) + 9 * load
+    cop = 5.5 - 0.05 * (lift - 25) - 1.2 * wear
+    power = 300 * load / cop
+    return _assemble(rng, n, [
+        ("outdoor_temp", amb, 0.3),
+        ("chilled_supply", 7 + 0.6 * load, 0.08),
+        ("chilled_return", 7 + 6 * load, 0.1),
+        ("condenser_in", amb * 0.7 + 8, 0.15),
+        ("condenser_out", amb * 0.7 + 8 + 5.5 * load * (1 + 1 / cop), 0.15),
+        ("lift", lift * (1 + 0.15 * wear), 0.2),
+        ("power", power, 0.4),
+    ])
+
+
+def gearbox(n, rng, wear, novel):
+    """Three channels and a load nobody measures."""
+    rpm = _lag(_levels(n, rng, [0.0, 900.0, 1500.0], [0.15, 0.45, 0.4], 300, 4000), 12.0)
+    rpm = np.where(novel, 1900.0, rpm)
+    load = np.clip(0.6 + _lag(rng.normal(0, 2.0, n), 300.0), 0.1, 1.2)
+    amb = _ambient(n, rng, 20.0)
+    return _assemble(rng, n, [
+        ("rpm", rpm, 1.5),
+        ("vibration", (0.3 + rpm / 600 * (0.6 + 0.4 * load)) * (1 + 2.5 * wear), 0.08),
+        ("oil_temp", amb + _lag(0.022 * rpm * (0.7 + 0.5 * load) * (1 + 0.6 * wear), 150.0), 0.3),
+    ])
+
+
 GENERATORS = {
     "pump": (pump, "dev"), "motor": (motor, "dev"), "batch": (batch, "dev"),
     "compressor": (compressor, "judge"), "exchanger": (exchanger, "judge"),
+    "controlled_fan": (controlled_fan, "held-out"),
+    "chiller": (chiller, "held-out"), "gearbox": (gearbox, "held-out"),
 }
 
 # (kind, shape). Magnitudes are in units of the channel's own noise sd
@@ -324,16 +386,21 @@ def make_case(asset_type: str, seed: int, kind: str | None = None,
 
 
 def suite(split: str, stages=tuple(ONSET_AGES), seeds=None,
-          healthy_rows: int = HEALTHY_ROWS, types=None):
-    """Yield every case of a split: one healthy life per (type, seed),
-    then each scenario at each onset age."""
+          healthy_rows: int = HEALTHY_ROWS, types=None, scenarios=SCENARIOS,
+          control_seeds=None) -> list[dict]:
+    """Arguments of make_case for every case of a split: one healthy life
+    per (type, control seed), then each scenario at each onset age per
+    (type, seed). Specs, not cases, so workers can build their own."""
     if seeds is None:
         seeds = DEV_SEEDS if split == "dev" else JUDGE_SEEDS
+    if control_seeds is None:
+        control_seeds = seeds
+    out = []
     for t, (_, s) in GENERATORS.items():
-        if s != split or (types and t not in types):
+        if split not in (s, "all") or (types and t not in types):
             continue
-        for seed in seeds:
-            yield make_case(t, seed, healthy_rows=healthy_rows)
-            for kind, shape in SCENARIOS:
-                for stage in stages:
-                    yield make_case(t, seed, kind, shape, stage)
+        out += [dict(asset_type=t, seed=k, healthy_rows=healthy_rows)
+                for k in control_seeds]
+        out += [dict(asset_type=t, seed=k, kind=kind, shape=shape, stage=stage)
+                for k in seeds for kind, shape in scenarios for stage in stages]
+    return out

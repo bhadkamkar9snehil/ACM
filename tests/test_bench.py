@@ -32,7 +32,7 @@ def test_machine_fault_moves_several_channels():
 
 
 def test_splits_do_not_share_types_or_seeds():
-    dev = {c.asset_type for c in C.suite("dev", stages=("hours",), seeds=(0,))}
+    dev = {c["asset_type"] for c in C.suite("dev", stages=("hours",), seeds=(0,))}
     judge = {t for t, (_, s) in C.GENERATORS.items() if s == "judge"}
     assert dev and judge and not (dev & judge)
     assert not (set(C.DEV_SEEDS) & set(C.JUDGE_SEEDS))
